@@ -1,5 +1,10 @@
 # CrymoVault
 
+[![CI](https://github.com/gicek/crymovault/actions/workflows/ci.yml/badge.svg)](https://github.com/gicek/crymovault/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/crymovault.svg)](https://crates.io/crates/crymovault)
+[![docs.rs](https://docs.rs/crymovault/badge.svg)](https://docs.rs/crymovault)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#license)
+
 CrymoVault is an encrypted vault format with random access and partial writes. File
 content is stored in immutable encrypted blocks; names, the directory tree and file
 attributes are stored in an authenticated, encrypted index. Reading a part of a file, or
@@ -139,9 +144,9 @@ for abandoning a migration, unprotecting and keeping an external vault are in th
 
 ## API documentation
 
-The library's API reference is its rustdoc. Build and open it locally with `make doc`
-(equivalent to `cargo doc --workspace --no-deps --all-features --open`); once the crate is
-published it is also built by docs.rs. The crate-level page of `crymovault` lists the entry
+The library's API reference is its rustdoc, published for every release on
+[docs.rs](https://docs.rs/crymovault). Build and open it locally with `make doc`
+(equivalent to `cargo doc --workspace --no-deps --all-features --open`). The crate-level page of `crymovault` lists the entry
 points and holds a runnable example; every public item is documented, and the build fails
 on a missing or broken doc.
 
