@@ -1,0 +1,53 @@
+[package]
+name = "crymovault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Encrypted vault format with on-demand metadata, uncoordinated multi-device writes and conservative space reclamation"
+keywords = ["encryption", "vault", "storage", "aead", "sync"]
+categories = ["cryptography", "filesystem"]
+readme = "../../README.md"
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+# Storage conformance checks for integrators (`crymovault::conformance`).
+testkit = []
+
+[dependencies]
+aes-gcm.workspace = true
+argon2.workspace = true
+chacha20poly1305.workspace = true
+ciborium.workspace = true
+data-encoding.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+miniz_oxide.workspace = true
+rustix.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+zeroize.workspace = true
+
+[[bench]]
+name = "index"
+harness = false
+
+[[bench]]
+name = "discovery"
+harness = false
+
+[[bench]]
+name = "vault"
+harness = false
+
+[[bench]]
+name = "native"
+harness = false

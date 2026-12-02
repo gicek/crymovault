@@ -1,0 +1,49 @@
+[workspace]
+resolver = "3"
+members = ["crates/crymovault", "crates/cmv", "crates/cmount"]
+# `fuzz/` is a workspace of its own (cargo-fuzz needs a nightly toolchain).
+exclude = ["fuzz"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/gicek/crymovault"
+rust-version = "1.100"
+
+# Every dependency is pinned to an exact version here; member crates reference them with
+# `workspace = true`. Keep THIRD_PARTY_NOTICES.md in sync when this list changes.
+[workspace.dependencies]
+aes-gcm = { version = "=0.11.1", features = ["zeroize"] }
+argon2 = { version = "=0.6.0", features = ["zeroize"] }
+chacha20poly1305 = { version = "=0.11.0", features = ["zeroize"] }
+ciborium = "=0.2.2"
+clap = { version = "=4.6.7", features = ["derive"] }
+data-encoding = "=2.11.1"
+getrandom = "=0.4.3"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+libc = "=0.2.189"
+miniz_oxide = { version = "=0.9.1", default-features = false, features = ["with-alloc"] }
+rpassword = "=7.5.4"
+rustix = { version = "=1.1.6", features = ["fs", "process"] }
+serde = { version = "=1.0.229", features = ["derive"] }
+sha2 = "=0.11.0"
+tempfile = "=3.27.0"
+thiserror = "=2.0.21"
+unicode-normalization = "=0.1.25"
+zeroize = "=1.9.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"
+
+# Argon2 and the AEADs are far slower unoptimized; always optimize dependencies so the test
+# suite stays fast. The library's own generic crypto is compiled into the crate that calls it,
+# so it gets a moderate optimization level too; debug assertions and overflow checks stay on.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev.package.crymovault]
+opt-level = 2

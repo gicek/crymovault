@@ -1,0 +1,12 @@
+# Cargo
+/target/
+
+# Local environment
+.env
+.env.*
+
+# Editors and operating systems
+.DS_Store
+*.swp
+*~
+__pycache__/

@@ -1,0 +1,49 @@
+# cargo-fuzz targets for the parsers that read bytes before any authentication.
+# Run with a nightly toolchain: `cargo +nightly fuzz run preview`.
+[package]
+name = "crymovault-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+crymovault = { path = "../crates/crymovault" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+cmount = { path = "../crates/cmount" }
+
+[[bin]]
+name = "preview"
+path = "fuzz_targets/preview.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "thumbnail"
+path = "fuzz_targets/thumbnail.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "header"
+path = "fuzz_targets/header.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nfs3_rpc"
+path = "fuzz_targets/nfs3_rpc.rs"
+test = false
+doc = false
+bench = false
+
+# A workspace of its own, so the fuzzing dependencies stay out of the product lockfile.
+[workspace]

@@ -1,0 +1,27 @@
+# Changelog
+
+All notable changes to this project are documented in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project adheres to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+### Added
+
+- `crymovault`: the vault format (format 1) and its Rust implementation: password and
+  recovery-key slots, immutable content blocks with per-block derived keys, an encrypted
+  copy-on-write metadata index, per-writer commit chains with uncoordinated multi-device
+  merging, retirement of writer identities that will not write again, streamed and batch
+  uploads, partial edits, maintenance (compaction and reclamation), tombstone compaction,
+  previews, thumbnails, a local page cache and recovery of files from content blocks when
+  the metadata is lost.
+- `cmv`: a command-line client for creating, unlocking, reading, writing, inspecting,
+  maintaining and recovering vaults, with built-in benchmarks.
+- `cmount` (CrymoMount): serves a vault as a directory on macOS over a built-in NFSv3 server,
+  with an encrypted local write cache, migration of existing directories and one-step
+  protect / unprotect.
+
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/gicek/crymovault/releases/tag/v0.1.0
