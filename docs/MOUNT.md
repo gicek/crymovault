@@ -98,7 +98,7 @@ Boundary: processes of the same user can still forge RPCs (the threat model does
 
 ## Write cache
 
-The local write cache lives in `~/.cmv/<vault id>.mount/` (for `mount --vault` the default is beside the state file; `--cache` changes it). The device state file must be outside the cache directory, and the cache, the vault and the mount point must not contain one another. Every cache file is encrypted with XChaCha20-Poly1305 under the write-cache key or a key derived from it; nothing is written in plaintext:
+The local write cache lives in `~/.crymovault/<vault id>.mount/` (for `mount --vault` the default is beside the state file; `--cache` changes it). The device state file must be outside the cache directory, and the cache, the vault and the mount point must not contain one another. Every cache file is encrypted with XChaCha20-Poly1305 under the write-cache key or a key derived from it; nothing is written in plaintext:
 
 | File | Content | Written |
 |---|---|---|
@@ -218,7 +218,7 @@ When a snapshot exists, the whole tree is first read from the vault as it is now
 
 ### Local file hygiene
 
-- `~/.cmv` is `0700` (tightened when found wider); the snapshot, journal, data file, seal, registry and migration state files are created `0600`.
+- `~/.crymovault` is `0700` (tightened when found wider); the snapshot, journal, data file, seal, registry and migration state files are created `0600`.
 - When deleting a backup, an export or a vault directory fails, only the tree's top path, the number of items left and the error are reported, never the name of the item that refused.
 - `CMV_PASSWORD` is removed from the process environment once read, so child processes do not inherit it; `--password-stdin` never touches the environment.
 - A vault id from the registry is validated with `Id::decode` before it is used in a path.
@@ -300,7 +300,7 @@ The low-level commands `mount --vault <vault> <empty dir>`, `migrate --source â€
 
 ### The directory registry
 
-`~/.cmv/mounts.cbor` (`version` 1) records every protected directory by its canonical absolute path. An entry holds: the vault path (`vault`), the vault id (`vault_id`), whether the vault was created in the default managed location (`managed`), `not_synced`, whether the directory was empty (`empty`), the stage, the export path (`export`) and the writer heads at export time (`export_heads`), a retirement receipt (`retiring`: the source vault's device and inode numbers and the SHA-256 digest of the final plaintext) and the directory's original permission bits (`dir_mode`). Every change re-reads the file under the exclusive lock of `~/.cmv/mounts.lock` and replaces it whole (temporary file and rename). It holds no key; what it reveals (which directories are protected, where the vaults are) is on the same level as the local state file.
+`~/.crymovault/mounts.cbor` (`version` 1) records every protected directory by its canonical absolute path. An entry holds: the vault path (`vault`), the vault id (`vault_id`), whether the vault was created in the default managed location (`managed`), `not_synced`, whether the directory was empty (`empty`), the stage, the export path (`export`) and the writer heads at export time (`export_heads`), a retirement receipt (`retiring`: the source vault's device and inode numbers and the SHA-256 digest of the final plaintext) and the directory's original permission bits (`dir_mode`). Every change re-reads the file under the exclusive lock of `~/.crymovault/mounts.lock` and replaces it whole (temporary file and rename). It holds no key; what it reveals (which directories are protected, where the vaults are) is on the same level as the local state file.
 
 | Stage | Meaning |
 |---|---|
@@ -313,12 +313,12 @@ The low-level commands `mount --vault <vault> <empty dir>`, `migrate --source â€
 | `exporting` | `unprotect` is writing the export directory; the vault is untouched |
 | `swapped` | The export is verified and is being moved into place or the final directory is being re-checked; once cleanup is approved, the source vault's identity and the plaintext digest are recorded |
 
-The derived files live under `~/.cmv/` by vault id: `<id>.cbor` (device state), `<id>.pages` (page cache), `<id>.mount/` (write cache), `<id>.migrate/` (migration work directory with `migrate.cbor`).
+The derived files live under `~/.crymovault/` by vault id: `<id>.cbor` (device state), `<id>.pages` (page cache), `<id>.mount/` (write cache), `<id>.migrate/` (migration work directory with `migrate.cbor`).
 
 Rules:
 
 - `mount <dir>` accepts only `protected` entries; an unregistered directory is told to run `protect` first, and an unfinished protect or unprotect is told to rerun the corresponding command.
-- Only one protect or unprotect runs on a directory at a time: it takes the exclusive lock of `~/.cmv/dir-<first 8 bytes of SHA-256(path), hex>.lock` at the start (released when the process exits), and a second one fails at once with "another CrymoMount process is working on this directory".
+- Only one protect or unprotect runs on a directory at a time: it takes the exclusive lock of `~/.crymovault/dir-<first 8 bytes of SHA-256(path), hex>.lock` at the start (released when the process exits), and a second one fails at once with "another CrymoMount process is working on this directory".
 - A vault in the default location is opened as `not_synced` (which allows maintenance during the mount); a vault under `--vault-at` is only when `--not-synced` is also given.
 
 ### Protect steps
@@ -327,7 +327,7 @@ If killed halfway, running `crymomount protect <dir>` again continues from the r
 
 | Stage | What it does | After an interruption |
 |---|---|---|
-| 0. Checks | **Before anything is created**: every item of "Migration of an existing directory â†’ Preconditions", plus: the directory is not the home directory or `/`, and does not overlap `~/.cmv`, the vault location or another registered directory; without a terminal and without `--recovery-key-out` (and not `--json`) the command refuses. Hard links are reported (`hard_links`), the loss of extended attributes is noted (`xattr`), and a synced location is noted (`synced_location`) | Redone |
+| 0. Checks | **Before anything is created**: every item of "Migration of an existing directory â†’ Preconditions", plus: the directory is not the home directory or `/`, and does not overlap `~/.crymovault`, the vault location or another registered directory; without a terminal and without `--recovery-key-out` (and not `--json`) the command refuses. Hard links are reported (`hard_links`), the loss of extended attributes is noted (`xattr`), and a synced location is noted (`synced_location`) | Redone |
 | 1. Create the vault | The password is asked twice. Default location on macOS: `~/Library/Application Support/CrymoVault/Vaults/<directory name>-<8 random hex digits>/` (the name without leading dots; the vault id is not known before creation, hence the random suffix); `--vault-at <parent>` puts it elsewhere. The entry is registered as `creating`, the header is prepared in memory and the new device state locked, the vault id recorded, and the stage becomes `key_pending` | The half-made vault is deleted and recreated. When it already has a header, it is first opened with the password just typed to verify the objects belong to it; when that password differs, a terminal is asked explicitly for the password of the previous attempt (that vault holds no files); under `--json`, `--password-stdin` or `CMV_PASSWORD` nothing is asked and the error says to run `crymomount unprotect` with the previous password first |
 | 2. Recovery key | At an interactive terminal: the key is printed and its last group must be typed back (three tries); with `--recovery-key-out <file>`: written to a new file (`0600`, not inside the directory, must not exist); with `--json`: a `recovery_key` event is sent and the caller writes back `confirm`. After confirmation the stage becomes `publishing`, the header is published exclusively and the initial view committed, and the stage becomes `migrating`. **Reason**: step 6 deletes the plaintext; after that a forgotten password without a recovery key means the data cannot be recovered | When the header is published the same vault continues; without a header the vault is initialised again and a new key delivered; an existing key output file is left alone |
 | 3. Import, verify, delta | Steps 1 to 3 of "Migration of an existing directory". An empty directory (one holding only `.DS_Store` counts as empty) skips steps 3 to 5: it is registered `protected` and mounted directly | As in the migration table |
@@ -458,4 +458,4 @@ Per-program authorization would require the identity of the calling process, whi
 
 - Program-level checks use the temporary test application `scripts/mount-harness.py`, which writes into the mount point of a temporary directory or a temporary vault, and verifies only by walking the mounted directory and comparing it with a manifest kept outside it; the script refuses the real `~/.claude` path. `make check-mount` (`scripts/check-mount.py`) runs it against a CrymoMount mount and exercises protect, mount and unprotect end to end; it is macOS only and not part of `make test`.
 - `CRYMOMOUNT_TEST_AFTER_COMPARE` (`stop` or `hang`), `CRYMOMOUNT_TEST_STOP_AT_SWAPPED` and `CRYMOMOUNT_TEST_STOP_AT_RETIREMENT` (debug builds only) exist for `make check-mount` to inject interruptions; each only stops the flow before anything is deleted.
-- Tests never touch the user's own directories or `~/.cmv`; they use temporary directories and in-memory stores.
+- Tests never touch the user's own directories or `~/.crymovault`; they use temporary directories and in-memory stores.

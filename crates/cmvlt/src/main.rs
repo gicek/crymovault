@@ -45,7 +45,7 @@ struct Cli {
     /// `bench` and `probe` do not).
     #[arg(long, short = 'v', global = true, value_name = "DIR")]
     vault: Option<PathBuf>,
-    /// Device state file (default: ~/.cmv/{vault id}.cbor); metadata pages are cached beside it in
+    /// Device state file (default: ~/.crymovault/{vault id}.cbor); metadata pages are cached beside it in
     /// `<file>.pages/`.
     #[arg(long, global = true)]
     state: Option<PathBuf>,
@@ -302,7 +302,7 @@ fn vault_dir(cli: &Cli) -> &std::path::Path {
 fn state_path(cli: &Cli, vault_id: Id) -> PathBuf {
     cli.state.clone().unwrap_or_else(|| {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
-        home.join(".cmv").join(format!("{}.cbor", vault_id.encode()))
+        home.join(".crymovault").join(format!("{}.cbor", vault_id.encode()))
     })
 }
 

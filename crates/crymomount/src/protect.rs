@@ -45,9 +45,9 @@ impl Home {
         &self.root
     }
 
-    /// `~/.cmv`: device state, page cache, write cache, migration work, the registry.
-    pub fn cmv(&self) -> PathBuf {
-        self.root.join(".cmv")
+    /// `~/.crymovault`: device state, page cache, write cache, migration work, the registry.
+    pub fn state_dir(&self) -> PathBuf {
+        self.root.join(".crymovault")
     }
 
     /// Parent of vaults that `protect` creates when no location is given.
@@ -63,24 +63,24 @@ impl Home {
         }
     }
 
-    /// `~/.cmv/<vault_id>.cbor`: this device's state file for the vault.
+    /// `~/.crymovault/<vault_id>.cbor`: this device's state file for the vault.
     pub fn state(&self, vault_id: &str) -> PathBuf {
-        self.cmv().join(format!("{vault_id}.cbor"))
+        self.state_dir().join(format!("{vault_id}.cbor"))
     }
 
-    /// `~/.cmv/<vault_id>.mount`: the write cache directory ([`Session`]).
+    /// `~/.crymovault/<vault_id>.mount`: the write cache directory ([`Session`]).
     pub fn cache(&self, vault_id: &str) -> PathBuf {
-        self.cmv().join(format!("{vault_id}.mount"))
+        self.state_dir().join(format!("{vault_id}.mount"))
     }
 
-    /// `~/.cmv/<vault_id>.pages`: the page cache directory.
+    /// `~/.crymovault/<vault_id>.pages`: the page cache directory.
     pub fn pages(&self, vault_id: &str) -> PathBuf {
-        self.cmv().join(format!("{vault_id}.pages"))
+        self.state_dir().join(format!("{vault_id}.pages"))
     }
 
-    /// `~/.cmv/<vault_id>.migrate`: the migration work directory ([`crate::Migrate`]).
+    /// `~/.crymovault/<vault_id>.migrate`: the migration work directory ([`crate::Migrate`]).
     pub fn work(&self, vault_id: &str) -> PathBuf {
-        self.cmv().join(format!("{vault_id}.migrate"))
+        self.state_dir().join(format!("{vault_id}.migrate"))
     }
 }
 
@@ -171,15 +171,15 @@ fn default_dir_mode() -> u32 {
     0o755
 }
 
-/// Holds `~/.cmv/dir-<hash>.lock` for one protected directory while protect or unprotect
+/// Holds `~/.crymovault/dir-<hash>.lock` for one protected directory while protect or unprotect
 /// works on it, so two of them on the same directory never interleave (one would
 /// create a second vault, or pull the backup away under the other). The file stays locked
 /// as long as the returned handle lives; a second process fails at once.
 pub fn hold(home: &Home, dir: &Path) -> Result<File, Fail> {
-    private_dir(&home.cmv())?;
+    private_dir(&home.state_dir())?;
     let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
     let name = format!("dir-{}.lock", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-    let file = File::options().create(true).truncate(false).write(true).open(home.cmv().join(name))?;
+    let file = File::options().create(true).truncate(false).write(true).open(home.state_dir().join(name))?;
     file.try_lock().map_err(|_| Fail::Bad("another CrymoMount process is working on this directory"))?;
     Ok(file)
 }
@@ -219,7 +219,7 @@ struct Map {
     dirs: BTreeMap<PathBuf, Entry>,
 }
 
-/// `~/.cmv/mounts.cbor`. Every change re-reads the file under an exclusive lock and replaces
+/// `~/.crymovault/mounts.cbor`. Every change re-reads the file under an exclusive lock and replaces
 /// it whole. Holds paths and progress only, no keys.
 pub struct Registry;
 
@@ -262,19 +262,20 @@ impl Registry {
         map.version = 1;
         let mut bytes = Vec::new();
         ciborium::into_writer(&map, &mut bytes).map_err(|_| Fail::Bad("the registry could not be written"))?;
-        write_atomic(&home.cmv().join(REGISTRY), &bytes)?;
-        sync_directory(&home.cmv())
+        write_atomic(&home.state_dir().join(REGISTRY), &bytes)?;
+        sync_directory(&home.state_dir())
     }
 
     fn lock(home: &Home) -> Result<File, Fail> {
-        private_dir(&home.cmv())?;
-        let file = File::options().create(true).truncate(false).write(true).open(home.cmv().join(REGISTRY_LOCK))?;
+        private_dir(&home.state_dir())?;
+        let file =
+            File::options().create(true).truncate(false).write(true).open(home.state_dir().join(REGISTRY_LOCK))?;
         file.lock()?;
         Ok(file)
     }
 
     fn load(home: &Home) -> Result<Map, Fail> {
-        let path = home.cmv().join(REGISTRY);
+        let path = home.state_dir().join(REGISTRY);
         match File::open(&path) {
             Ok(file) => {
                 let map: Map = ciborium::from_reader(file).map_err(|_| Fail::Bad("the registry could not be read"))?;
@@ -302,8 +303,8 @@ pub fn preflight(home: &Home, target: &Path, vault_parent: &Path) -> Result<(), 
     if is_mount_point(target)? {
         return Err(Fail::Bad("the directory is a mount point"));
     }
-    if overlaps(target, &resolved(&home.cmv())) {
-        return Err(Fail::Bad("the directory overlaps ~/.cmv"));
+    if overlaps(target, &resolved(&home.state_dir())) {
+        return Err(Fail::Bad("the directory overlaps ~/.crymovault"));
     }
     if overlaps(target, &resolved(vault_parent)) {
         return Err(Fail::Bad("the vault location must be outside the directory"));
@@ -335,7 +336,7 @@ pub fn tool(name: &str) -> PathBuf {
 }
 
 /// A vault id from the registry or a state file name, as text, checked to be one before it
-/// is used in a path under `~/.cmv`.
+/// is used in a path under `~/.crymovault`.
 pub fn checked_id(id: &str) -> Result<&str, Fail> {
     match crymovault::Id::decode(id) {
         Some(_) => Ok(id),
@@ -849,7 +850,7 @@ fn free_space(path: &Path) -> Result<u64, Fail> {
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }
 
-/// `~/.cmv` and what it holds are this user's alone: created `0700`, tightened when found wider.
+/// `~/.crymovault` and what it holds are this user's alone: created `0700`, tightened when found wider.
 fn private_dir(dir: &Path) -> Result<(), Fail> {
     fs::create_dir_all(dir)?;
     if fs::metadata(dir)?.permissions().mode() & 0o077 != 0 {

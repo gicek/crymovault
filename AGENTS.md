@@ -49,7 +49,7 @@ need an approved design before any code.
   for a while.
 - Add tests at the lowest effective layer: unit tests in the module first, cross-module
   behaviour in `crates/crymovault/tests/`. Tests use `MemStore` or temporary directories
-  only; never the user's home directory or `~/.cmv`. Mount checks use synthetic data only.
+  only; never the user's home directory or `~/.crymovault`. Mount checks use synthetic data only.
 
 ## Format and cryptography
 

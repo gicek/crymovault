@@ -92,7 +92,7 @@ cmp "$demo/input.txt" "$demo/output.txt"
 ```
 
 `cmp` prints nothing when the files match. The example keeps the vault and the device
-state file in separate paths; without `--state`, the state file lives in `~/.cmv/`.
+state file in separate paths; without `--state`, the state file lives in `~/.crymovault/`.
 
 ## Command-line overview
 

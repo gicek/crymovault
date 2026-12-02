@@ -114,7 +114,7 @@ def tree(root):
 
 
 def check_protect(root):
-    """protect -> mount -> unprotect with HOME in the temp directory (never the real ~/.cmv)."""
+    """protect -> mount -> unprotect with HOME in the temp directory (never the real ~/.crymovault)."""
     home = os.path.join(root, "home")
     os.mkdir(home)
     env = dict(ENV, HOME=home)
@@ -227,7 +227,7 @@ def check_protect(root):
         if stat.S_IMODE(os.stat(data).st_mode) != dir_mode:
             raise SystemExit("unprotect did not restore the directory's mode")
         # The stable lock inode remains usable by existing waiters. No state or vault remains.
-        states = [name for name in os.listdir(os.path.join(home, ".cmv"))
+        states = [name for name in os.listdir(os.path.join(home, ".crymovault"))
                   if name.endswith((".cbor", ".mount", ".migrate", ".pages")) and name != "mounts.cbor"]
         if os.listdir(vaults) or states:
             raise SystemExit("unprotect left the vault or its state")
@@ -520,7 +520,7 @@ def check_json(root):
             raise SystemExit(f"SIGTERM: {proc.stderr.read()}")
         started.clear()
         wait_for(lambda: not mounted(data), "unmount after SIGTERM", seconds=10)
-        cache_snaps = glob.glob(os.path.join(home, ".cmv", "*.mount", "cache.snap"))
+        cache_snaps = glob.glob(os.path.join(home, ".crymovault", "*.mount", "cache.snap"))
         if cache_snaps:
             raise SystemExit("SIGTERM left the write cache uncommitted")
 

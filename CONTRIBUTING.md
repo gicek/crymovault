@@ -75,7 +75,7 @@ Run the additional checks when your change touches their area:
   is local, a test in `crates/crymovault/tests/` when it crosses modules, a `cmvlt` or
   `crymomount` test when it concerns the command-line behaviour.
 - Tests use `MemStore` or a temporary directory only. They never read or write the user's
-  home directory or `~/.cmv`, and they never touch real user data.
+  home directory or `~/.crymovault`, and they never touch real user data.
 - Every bug fix comes with the regression test that reproduces it.
 
 The test strategy has four parts:

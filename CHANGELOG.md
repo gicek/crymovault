@@ -9,8 +9,10 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 
 - The command-line client `cmv` is renamed `cmvlt` (crate, binary and `make` targets). It is
-  not published to crates.io. The device state directory `~/.cmv/` and the `CMV_*`
-  environment variables are unchanged.
+  not published to crates.io. The `CMV_*` environment variables are unchanged.
+- The device state directory shared by `cmvlt` and CrymoMount moves from `~/.cmv/` to
+  `~/.crymovault/`. Existing state is not migrated: move the files over, or let each device
+  join again.
 - The mount tool `cmount` is renamed CrymoMount, with the crate and binary `crymomount`; its
   `CMOUNT_*` environment variables are now `CRYMOMOUNT_*`. CrymoMount is published to
   crates.io.

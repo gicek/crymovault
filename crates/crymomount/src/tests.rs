@@ -539,7 +539,7 @@ fn preflight_refuses_before_anything_is_created() {
     assert!(!vaults.exists());
     assert!(super::preflight(&home, &target, &target.join("inside")).is_err());
     assert!(super::preflight(&home, &root_path, &vaults).is_err());
-    assert!(super::preflight(&home, &root_path.join(".cmv/x"), &vaults).is_err());
+    assert!(super::preflight(&home, &root_path.join(".crymovault/x"), &vaults).is_err());
 
     let other = root_path.join("data/sub");
     fs::create_dir(&other).unwrap();
@@ -1020,7 +1020,7 @@ fn a_snapshot_behind_the_vault_lays_its_spans_over_the_new_content() {
     let saved = fs::read(env.cache.join("cache.snap")).unwrap();
     session.close_file("log.txt").unwrap();
     drop(session);
-    // The snapshot from before the commit comes back (a restored backup of ~/.cmv).
+    // The snapshot from before the commit comes back (a restored backup of ~/.crymovault).
     fs::write(env.cache.join("cache.snap"), saved).unwrap();
     let mut session = env.open();
     session.publish().unwrap();

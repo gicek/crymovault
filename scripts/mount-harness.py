@@ -5,7 +5,7 @@
 O_EXCL, locks, in-place and sparse writes) and records a manifest from the bytes it sent.
 `read` only walks the target directory and compares path, size and SHA-256. Neither opens a
 vault. Both refuse the home directory itself, any dot-directory directly under it (such as
-`~/.cmv` or `~/.ssh`) and `~/Library`, so a mistyped path cannot touch real configuration or
+`~/.crymovault` or `~/.ssh`) and `~/Library`, so a mistyped path cannot touch real configuration or
 application data; the directory they are given is meant to be a temporary one.
 
 `scripts/check-mount.py` (`make verify-mount`) runs it against a crymomount mount.
@@ -473,7 +473,7 @@ def self_check() -> None:
         else:
             raise SystemExit("self-check: manifest inside the data directory was accepted")
 
-        for private in (Path.home(), Path.home() / ".cmv", Path.home() / ".ssh" / "keys", Path.home() / "Library"):
+        for private in (Path.home(), Path.home() / ".crymovault", Path.home() / ".ssh" / "keys", Path.home() / "Library"):
             try:
                 refuse_private(private)
             except SystemExit:

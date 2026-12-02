@@ -29,7 +29,7 @@ struct Cli {
     /// `migrate` / `rollback` (default there: `.`).
     #[arg(long, short = 'v', global = true)]
     vault: Option<PathBuf>,
-    /// Device state file (default: ~/.cmv/<vault id>.cbor).
+    /// Device state file (default: ~/.crymovault/<vault id>.cbor).
     #[arg(long, global = true)]
     state: Option<PathBuf>,
     /// Encrypted write-cache directory (default: beside the state file). Not inside the vault or the mount.
