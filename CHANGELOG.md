@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-02
+
 ### Changed
 
 - The command-line client `cmv` is renamed `cmvlt` (crate, binary and `make` targets). It is
@@ -41,6 +43,7 @@ All notable changes to this project are documented in this file. The format foll
   with an encrypted local write cache, migration of existing directories and one-step
   protect / unprotect.
 
-[Unreleased]: https://github.com/gicek/crymovault/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/gicek/crymovault/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/gicek/crymovault/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gicek/crymovault/releases/tag/v0.1.0
