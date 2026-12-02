@@ -114,7 +114,6 @@
 //! is trusted before it is authenticated. Panics are reserved for broken internal invariants
 //! and carry the invariant in an `expect` message; `unwrap` is a lint error outside tests.
 #![warn(missing_docs)]
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
 #![warn(clippy::unwrap_used)]
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 

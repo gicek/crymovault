@@ -6,6 +6,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- `crymovault`: the crate builds on docs.rs again; it no longer requests the removed
+  nightly rustdoc feature `doc_auto_cfg`.
+
 ## [0.1.0] - 2026-12-02
 
 ### Added
