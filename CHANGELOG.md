@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
 ### Fixed
 
 - `crymovault`: the crate builds on docs.rs again; it no longer requests the removed
@@ -28,5 +30,6 @@ All notable changes to this project are documented in this file. The format foll
   with an encrypted local write cache, migration of existing directories and one-step
   protect / unprotect.
 
-[Unreleased]: https://github.com/gicek/crymovault/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/gicek/crymovault/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/gicek/crymovault/releases/tag/v0.1.0
