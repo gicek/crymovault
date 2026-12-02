@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Partial-edit checks on real document formats through `cmv edit` (`make verify-edit-formats`;
+"""Partial-edit checks on real document formats through `cmvlt edit` (`make verify-edit-formats`;
 macOS only, it uses textutil and QuickLook; not part of `make test`).
 
 Markdown: byte-level edits compared against a Python model.
@@ -9,7 +9,7 @@ a new central directory over the old one; checked with zipfile, `unzip -t`, text
 import os, shutil, struct, subprocess, sys, zipfile, zlib, tempfile
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-CMV = os.path.join(REPO, "target", "release", "cmv")
+CMVLT = os.path.join(REPO, "target", "release", "cmvlt")
 WORK = os.path.join(os.environ.get("CARGO_TARGET_DIR", os.path.join(REPO, "target")), "check-edit-formats")
 VAULT = os.path.join(WORK, "vault")
 STATE = os.path.join(WORK, "state.cbor")
@@ -17,15 +17,15 @@ ENV = dict(os.environ, CMV_PASSWORD="pw")
 FAILURES = []
 
 
-def cmv(*args, capture=False):
-    r = subprocess.run([CMV, "-v", VAULT, "--state", STATE, *args], env=ENV, capture_output=True)
+def cmvlt(*args, capture=False):
+    r = subprocess.run([CMVLT, "-v", VAULT, "--state", STATE, *args], env=ENV, capture_output=True)
     if r.returncode != 0:
-        raise SystemExit(f"cmv {' '.join(args)} failed: {r.stderr.decode()}")
+        raise SystemExit(f"cmvlt {' '.join(args)} failed: {r.stderr.decode()}")
     return r.stdout if capture else None
 
 
 def get(path):
-    return cmv("get", path, "-", capture=True)
+    return cmvlt("get", path, "-", capture=True)
 
 
 def counts():
@@ -56,20 +56,20 @@ def markdown_test():
         body = f"第 {i} 节的正文。This paragraph mixes 中文 and English, `code`, and **bold** text. " * 6
         sections.append(f"## Section {i}\n\n{body}\n\n- item a\n- item b\n\n")
     model = ("# 测试文档\n\n" + "".join(sections)).encode("utf-8")
-    cmv("put", local("doc.md", model), "/doc.md")
+    cmvlt("put", local("doc.md", model), "/doc.md")
     print(f"   uploaded {len(model):,} bytes, {counts()[0]} block(s)")
 
     def step(label, start, end, new):
         nonlocal model
         before = counts()
         if start == end == len(model):
-            cmv("edit", "/doc.md", "--append", local("piece", new))
+            cmvlt("edit", "/doc.md", "--append", local("piece", new))
         elif start == end:
-            cmv("edit", "/doc.md", "--insert", str(start), local("piece", new))
+            cmvlt("edit", "/doc.md", "--insert", str(start), local("piece", new))
         elif not new:
-            cmv("edit", "/doc.md", "--delete", str(start), str(end - start))
+            cmvlt("edit", "/doc.md", "--delete", str(start), str(end - start))
         else:
-            cmv("edit", "/doc.md", "--replace", str(start), str(end), local("piece", new))
+            cmvlt("edit", "/doc.md", "--replace", str(start), str(end), local("piece", new))
         model = model[:start] + new + model[end:]
         after = counts()
         got = get("/doc.md")
@@ -161,12 +161,12 @@ def office_test(label, path, part, old_marker, new_marker, use_textutil):
     if use_textutil:
         check(old_marker in (textutil_text(path) or ""), "original: textutil reads the original text")
     vault_path = "/" + os.path.basename(path)
-    cmv("put", path, vault_path)
+    cmvlt("put", path, vault_path)
     new_part = parts[part].replace(old_marker.encode(), new_marker.encode())
     assert new_part != parts[part], "marker not found in the part"
     start, end, tail = zip_replace_entry(original, part, new_part)
     before = counts()
-    cmv("edit", vault_path, "--replace", str(start), str(end), local("tail", tail))
+    cmvlt("edit", vault_path, "--replace", str(start), str(end), local("tail", tail))
     after = counts()
     edited = get(vault_path)
     check(edited == original[:start] + tail, f"vault file = first {start:,} bytes of the original + new tail of {len(tail):,} bytes ({len(edited):,} bytes; {after[0]-before[0]} new block(s), {after[1]-before[1]} new page(s))")
@@ -230,7 +230,7 @@ def make_samples():
 def main():
     shutil.rmtree(WORK, ignore_errors=True)
     os.makedirs(VAULT)
-    cmv("create")
+    cmvlt("create")
     markdown_test()
     docx, odt, xlsx, pptx = make_samples()
     office_test("DOCX (made by textutil)", docx, "word/document.xml", "ORIGINAL-MARKER", "EDITED-已修改", True)

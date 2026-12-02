@@ -1,7 +1,7 @@
 # CrymoVault build, test and verification entry points.
 #
 # Naming: <action>[-<crate>]. Without a suffix a target covers the whole workspace; the
-# suffixes are `core` (the crymovault library), `cmv` and `cmount`. `test-*` runs cargo tests,
+# suffixes are `core` (the crymovault library), `cmvlt` and `crymomount`. `test-*` runs cargo tests,
 # `verify-*` runs the macOS-only end-to-end scripts, `ci` is the full gate CI runs.
 
 SHELL := /bin/bash
@@ -9,49 +9,49 @@ SHELL := /bin/bash
 
 CARGO ?= cargo
 TARGET_DIR := $(or $(CARGO_TARGET_DIR),$(CURDIR)/target)
-CMV := $(TARGET_DIR)/release/cmv
+CMVLT := $(TARGET_DIR)/release/cmvlt
 CLIPPY_FLAGS := --all-targets --all-features -- -D warnings
 DOC_FLAGS := --no-deps --all-features
 FUZZ ?= preview
 
-.PHONY: help build release release-cmv release-cmount fmt fmt-check \
-        lint lint-core lint-cmv lint-cmount doc doc-open \
-        test test-core test-cmv test-cmount deny ci ci-linux \
-        bench-core bench-cmv golden fuzz verify-edit-formats verify-mount clean
+.PHONY: help build release release-cmvlt release-crymomount fmt fmt-check \
+        lint lint-core lint-cmvlt lint-crymomount doc doc-open \
+        test test-core test-cmvlt test-crymomount deny ci ci-linux \
+        bench-core bench-cmvlt golden fuzz verify-edit-formats verify-mount clean
 
 help:
-	@echo "CrymoVault — targets are <action>[-<crate>]; crate is core, cmv or cmount"
+	@echo "CrymoVault — targets are <action>[-<crate>]; crate is core, cmvlt or crymomount"
 	@echo ""
 	@echo "Build"
 	@echo "  make build                 build the workspace (debug)"
-	@echo "  make release               build the release binaries cmv and cmount (target/release/)"
-	@echo "  make release-cmv           build the release cmv binary"
-	@echo "  make release-cmount        build the release cmount binary (macOS)"
+	@echo "  make release               build the release binaries cmvlt and crymomount (target/release/)"
+	@echo "  make release-cmvlt         build the release cmvlt binary"
+	@echo "  make release-crymomount    build the release crymomount binary (macOS)"
 	@echo ""
 	@echo "Quality"
 	@echo "  make fmt                   format the sources"
 	@echo "  make fmt-check             check formatting"
 	@echo "  make lint                  fmt-check + clippy and rustdoc (warnings denied) for every crate"
-	@echo "  make lint-core|cmv|cmount  clippy and rustdoc for one crate"
+	@echo "  make lint-<crate>          clippy and rustdoc for one crate (core, cmvlt, crymomount)"
 	@echo "  make doc                   build the API documentation (warnings denied)"
 	@echo "  make doc-open              build the API documentation and open it"
 	@echo "  make deny                  cargo-deny: advisories, bans, licenses, sources"
 	@echo ""
 	@echo "Tests"
-	@echo "  make test                  cargo tests of every crate (= test-core test-cmv test-cmount)"
+	@echo "  make test                  cargo tests of every crate (= test-core test-cmvlt test-crymomount)"
 	@echo "  make test-core             crymovault unit, integration and doc tests"
-	@echo "  make test-cmv              cmv tests"
-	@echo "  make test-cmount           cmount tests (macOS)"
+	@echo "  make test-cmvlt            cmvlt tests"
+	@echo "  make test-crymomount       crymomount tests (macOS)"
 	@echo "  make ci                    the full gate: lint, test, deny (what CI runs on macOS)"
-	@echo "  make ci-linux              the Linux subset: library and cmv only"
+	@echo "  make ci-linux              the Linux subset: library and cmvlt only"
 	@echo ""
 	@echo "Verification (macOS only, not part of ci)"
-	@echo "  make verify-edit-formats   partial edits of real document formats through cmv"
+	@echo "  make verify-edit-formats   partial edits of real document formats through cmvlt"
 	@echo "  make verify-mount          mount, migrate, protect and unprotect end to end"
 	@echo ""
 	@echo "Benchmarks and tooling"
 	@echo "  make bench-core            library benchmarks (index, discovery, vault, native)"
-	@echo "  make bench-cmv             cmv's built-in benchmarks (crypto, kdf, list, seek)"
+	@echo "  make bench-cmvlt           cmvlt's built-in benchmarks (crypto, kdf, list, seek)"
 	@echo "  make golden                write format-vector candidates to target/golden for review"
 	@echo "  make fuzz FUZZ=<target>    run one cargo-fuzz target (nightly toolchain and cargo-fuzz)"
 	@echo "  make clean                 remove target/"
@@ -61,13 +61,13 @@ help:
 build:
 	$(CARGO) build --workspace
 
-release: release-cmv release-cmount
+release: release-cmvlt release-crymomount
 
-release-cmv:
-	$(CARGO) build --release -p cmv
+release-cmvlt:
+	$(CARGO) build --release -p cmvlt
 
-release-cmount:
-	$(CARGO) build --release -p cmount
+release-crymomount:
+	$(CARGO) build --release -p crymomount
 
 # ---------------------------------------------------------------- quality
 
@@ -77,19 +77,19 @@ fmt:
 fmt-check:
 	$(CARGO) fmt --all --check
 
-lint: fmt-check lint-core lint-cmv lint-cmount
+lint: fmt-check lint-core lint-cmvlt lint-crymomount
 
 lint-core:
 	$(CARGO) clippy -p crymovault $(CLIPPY_FLAGS)
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc -p crymovault $(DOC_FLAGS)
 
-lint-cmv:
-	$(CARGO) clippy -p cmv $(CLIPPY_FLAGS)
-	RUSTDOCFLAGS="-D warnings" $(CARGO) doc -p cmv $(DOC_FLAGS)
+lint-cmvlt:
+	$(CARGO) clippy -p cmvlt $(CLIPPY_FLAGS)
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc -p cmvlt $(DOC_FLAGS)
 
-lint-cmount:
-	$(CARGO) clippy -p cmount $(CLIPPY_FLAGS)
-	RUSTDOCFLAGS="-D warnings" $(CARGO) doc -p cmount $(DOC_FLAGS)
+lint-crymomount:
+	$(CARGO) clippy -p crymomount $(CLIPPY_FLAGS)
+	RUSTDOCFLAGS="-D warnings" $(CARGO) doc -p crymomount $(DOC_FLAGS)
 
 doc:
 	RUSTDOCFLAGS="-D warnings" $(CARGO) doc --workspace $(DOC_FLAGS)
@@ -102,27 +102,27 @@ deny:
 
 # ---------------------------------------------------------------- tests
 
-test: test-core test-cmv test-cmount
+test: test-core test-cmvlt test-crymomount
 
 test-core:
 	$(CARGO) test -p crymovault --all-features
 
-test-cmv:
-	$(CARGO) test -p cmv
+test-cmvlt:
+	$(CARGO) test -p cmvlt
 
-test-cmount:
-	$(CARGO) test -p cmount
+test-crymomount:
+	$(CARGO) test -p crymomount
 
 ci: lint test deny
 
-ci-linux: fmt-check lint-core lint-cmv test-core test-cmv deny
+ci-linux: fmt-check lint-core lint-cmvlt test-core test-cmvlt deny
 
 # ---------------------------------------------------------------- verification (macOS)
 
-verify-edit-formats: release-cmv
+verify-edit-formats: release-cmvlt
 	python3 scripts/check-edit-formats.py
 
-verify-mount: release-cmv release-cmount
+verify-mount: release-cmvlt release-crymomount
 	python3 scripts/check-mount.py
 
 # ---------------------------------------------------------------- benchmarks and tooling
@@ -130,11 +130,11 @@ verify-mount: release-cmv release-cmount
 bench-core:
 	$(CARGO) bench -p crymovault
 
-bench-cmv: release-cmv
-	$(CMV) bench crypto
-	$(CMV) bench kdf
-	$(CMV) bench list
-	$(CMV) bench seek
+bench-cmvlt: release-cmvlt
+	$(CMVLT) bench crypto
+	$(CMVLT) bench kdf
+	$(CMVLT) bench list
+	$(CMVLT) bench seek
 
 # Writes candidates only; the checked-in vectors are never rewritten automatically.
 golden:

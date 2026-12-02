@@ -1,4 +1,4 @@
-//! `cmount protect` / `unprotect`: the user names a directory; the vault, its state and the
+//! `crymomount protect` / `unprotect`: the user names a directory; the vault, its state and the
 //! migration work live in fixed places, recorded in a registry (one-step protect in
 //! docs/MOUNT.md).
 
@@ -180,11 +180,11 @@ pub fn hold(home: &Home, dir: &Path) -> Result<File, Fail> {
     let digest = Sha256::digest(dir.as_os_str().as_encoded_bytes());
     let name = format!("dir-{}.lock", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     let file = File::options().create(true).truncate(false).write(true).open(home.cmv().join(name))?;
-    file.try_lock().map_err(|_| Fail::Bad("another cmount is working on this directory"))?;
+    file.try_lock().map_err(|_| Fail::Bad("another CrymoMount process is working on this directory"))?;
     Ok(file)
 }
 
-/// Whether what is mounted at `path` is cmount's own: NFS from `localhost:/<token>/<name>`
+/// Whether what is mounted at `path` is CrymoMount's own: NFS from `localhost:/<token>/<name>`
 /// ([`crate::nfs::is_own_source`]). Only such a mount may be forced off a protected directory;
 /// anything else there, another local NFS export included, is not ours.
 pub fn is_own_mount(path: &Path) -> Result<bool, Fail> {

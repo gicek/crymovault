@@ -242,7 +242,7 @@ impl MountCacheAnchor {
 impl DeviceState {
     /// Forgets the mount cache this device tracked: the next mount expects an empty cache
     /// directory (the receipts of one) and cleans up whatever is left there. For
-    /// `cmount cache discard`, after the user chose to drop a damaged or restored cache. The
+    /// `crymomount cache discard`, after the user chose to drop a damaged or restored cache. The
     /// caller saves the state.
     pub fn discard_mount_cache(&mut self) {
         self.mount_receipts = Some([[0; 32]; 2]);

@@ -1,4 +1,4 @@
-//! `cmv`: command-line tool for CrymoVault — manual checks and benchmarks.
+//! `cmvlt`: command-line tool for CrymoVault — manual checks and benchmarks.
 //!
 //! Passwords are prompted on the terminal (input hidden). For scripts, the environment
 //! variables `CMV_PASSWORD`, `CMV_NEW_PASSWORD` and `CMV_RECOVERY_KEY` take precedence.
@@ -31,7 +31,7 @@ const AFTER_HELP: &str = "Exit codes:
   1  failure (the message on stderr says what)
   2  invalid command arguments
   3  wrong password or recovery key, or data that failed authentication
-  4  this device's state file is in use by another cmv or cmount
+  4  this device's state file is in use by another cmvlt or crymomount
   5  the vault uses a format this version does not open
   6  the vault changed under the command; run it again
 
@@ -39,7 +39,7 @@ Environment: CMV_PASSWORD, CMV_NEW_PASSWORD and CMV_RECOVERY_KEY replace the pro
 CMV_DEVICE_NAME is the name this device joins a vault under (else the computer name).";
 
 #[derive(Parser)]
-#[command(name = "cmv", version, about = "CrymoVault command-line tool", after_help = AFTER_HELP)]
+#[command(name = "cmvlt", version, about = "CrymoVault command-line tool", after_help = AFTER_HELP)]
 struct Cli {
     /// Vault directory on the local file system (required by every command that opens a vault;
     /// `bench` and `probe` do not).
@@ -69,12 +69,12 @@ enum Command {
     Info,
     /// List the device identities that wrote to the vault, and whether each is retired.
     Members,
-    /// Retire a device identity that will not write again (`cmv members` lists them): it
+    /// Retire a device identity that will not write again (`cmvlt members` lists them): it
     /// stops counting for `reclaim --consent`, so a vault with no other active device is
     /// maintained automatically again. Nothing is deleted; a device that writes again is
     /// revived by itself.
     Retire {
-        /// The writer identity, as `cmv members` prints it.
+        /// The writer identity, as `cmvlt members` prints it.
         writer: String,
     },
     /// What the devices writing to this vault did lately: each one's latest change, and the
@@ -141,9 +141,9 @@ enum Command {
         /// Required to delete with --retired (or --consent). An audit does not need it.
         #[arg(long)]
         single_writer: bool,
-        /// Other devices write to this vault too: reclaim anyway, with the token `cmv activity`
+        /// Other devices write to this vault too: reclaim anyway, with the token `cmvlt activity`
         /// printed, once you have checked they are done (and synced). If one of them has written
-        /// since, nothing is reclaimed: look at `cmv activity` again.
+        /// since, nothing is reclaimed: look at `cmvlt activity` again.
         #[arg(long, value_name = "TOKEN")]
         consent: Option<String>,
     },
@@ -168,7 +168,7 @@ enum Command {
     },
 }
 
-/// Exactly one kind of change per `cmv edit`.
+/// Exactly one kind of change per `cmvlt edit`.
 #[derive(clap::Args)]
 #[group(required = true, multiple = false)]
 struct EditChange {
@@ -311,9 +311,9 @@ fn config() -> VaultConfig {
     VaultConfig { register_retired: true, ..VaultConfig::default() }
 }
 
-/// The name this device joins a vault under (`cmv members`, `cmv activity`), written once with
+/// The name this device joins a vault under (`cmvlt members`, `cmvlt activity`), written once with
 /// its first commit: `CMV_DEVICE_NAME`, else the computer name (macOS: the name in System
-/// Settings), else the host name, else `cmv`.
+/// Settings), else the host name, else `cmvlt`.
 fn device_name() -> String {
     let computer = if cfg!(target_os = "macos") {
         std::process::Command::new("/usr/sbin/scutil")
@@ -343,7 +343,7 @@ fn host_name() -> Option<String> {
 }
 
 /// The first usable of the chosen name, the computer name and the host name (without its
-/// `.local` suffix); `cmv` if none is.
+/// `.local` suffix); `cmvlt` if none is.
 fn pick_device_name(chosen: Option<String>, computer: Option<String>, host: Option<String>) -> String {
     let host = host.map(|host| host.trim().trim_end_matches(".local").to_string());
     [chosen, computer, host]
@@ -351,14 +351,14 @@ fn pick_device_name(chosen: Option<String>, computer: Option<String>, host: Opti
         .flatten()
         .map(|name| name.trim().to_string())
         .find(|name| !name.is_empty() && !name.chars().any(char::is_control))
-        .unwrap_or_else(|| "cmv".to_string())
+        .unwrap_or_else(|| "cmvlt".to_string())
 }
 
 /// Said once per device state, when the state file is new: the label is written into the vault
 /// with the first commit, where every member can read it. The user chose it (or it is the
 /// computer name), so it is not file content and may be shown.
 fn announce_label(label: &str) {
-    eprintln!("cmv: this device joins the vault as \"{label}\" (set CMV_DEVICE_NAME to use another name)");
+    eprintln!("cmvlt: this device joins the vault as \"{label}\" (set CMV_DEVICE_NAME to use another name)");
 }
 
 fn store(cli: &Cli) -> Arc<dyn ObjectStore> {
@@ -534,8 +534,8 @@ const WRITER_INCOMPLETE: CliError = CliError("not compacted: another writer coul
 /// `reclaim --retired` without a declaration that the other devices are done.
 const RETIRED_NEEDS_DECLARATION: CliError =
     CliError("reclaim --retired deletes only with --single-writer or --consent");
-const BAD_CONSENT: CliError = CliError("invalid consent token; copy it from cmv activity");
-const BAD_WRITER: CliError = CliError("invalid writer identity; copy it from cmv members");
+const BAD_CONSENT: CliError = CliError("invalid consent token; copy it from cmvlt activity");
+const BAD_WRITER: CliError = CliError("invalid writer identity; copy it from cmvlt members");
 const CANNOT_OPEN_LOCAL: CliError = CliError("cannot open local file");
 /// `thumbnail set`: the local image is refused before it is read in.
 const THUMBNAIL_TOO_LARGE: CliError = CliError("the local image is larger than the 64 KiB thumbnail limit");
@@ -548,7 +548,7 @@ fn library_error<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a
     error.downcast_ref::<std::io::Error>()?.get_ref()?.downcast_ref::<crymovault::Error>()
 }
 
-/// What `cmv` prints and returns for a failure. Only three sources are rendered: library
+/// What `cmvlt` prints and returns for a failure. Only three sources are rendered: library
 /// errors (their Display carries no payload), I/O errors (as a fixed phrase, since the OS text
 /// can name files or be localized) and the CLI's own `CliError` literals. Anything else prints
 /// "operation failed", so a message reaches the terminal only by construction.
@@ -581,7 +581,7 @@ fn diagnostic(error: &(dyn std::error::Error + 'static)) -> String {
 }
 
 fn usage_error(message: &str) -> ! {
-    eprintln!("cmv: {message}; use --help for usage");
+    eprintln!("cmvlt: {message}; use --help for usage");
     std::process::exit(EXIT_USAGE);
 }
 
@@ -597,7 +597,7 @@ fn main() {
     }
     if let Err(error) = run(&cli) {
         let (code, message) = outcome(error.as_ref());
-        eprintln!("cmv: {message}");
+        eprintln!("cmvlt: {message}");
         std::process::exit(code);
     }
 }
@@ -727,7 +727,7 @@ fn run(cli: &Cli) -> Fallible<()> {
                 println!("{size:>14}  {}{mark}", item.name);
             }
             if !vault.is_complete() {
-                eprintln!("cmv: some writers could not be read; the listing may be incomplete");
+                eprintln!("cmvlt: some writers could not be read; the listing may be incomplete");
             }
         }
         Command::Mkdir { path } => {
@@ -944,7 +944,7 @@ fn copy_large(reader: &mut impl Read, writer: &mut impl Write) -> std::io::Resul
     }
 }
 
-/// `cmv probe`: the upload's probe over a local file (docs/INTEGRATION.md, prefetching by format).
+/// `cmvlt probe`: the upload's probe over a local file (docs/INTEGRATION.md, prefetching by format).
 /// Rounds count dependent reads: one for what is fetched at once (the first 64 KiB and the last
 /// 128 KiB, plus the preview's ranges when known), one more for each read outside it.
 fn probe(local: &std::path::Path) -> Fallible<()> {
@@ -991,7 +991,7 @@ fn probe(local: &std::path::Path) -> Fallible<()> {
     Ok(())
 }
 
-/// `cmv preview`: one fact per line, no name and no content bytes.
+/// `cmvlt preview`: one fact per line, no name and no content bytes.
 fn print_preview(preview: &Preview) {
     let format = match preview.format {
         Format::Bmff => "bmff",
@@ -1046,7 +1046,7 @@ fn print_report(report: &MaintenanceReport) {
 fn consent_hint(status: MaintenanceStatus) {
     if status == MaintenanceStatus::NeedsConsent {
         println!(
-            "other devices write to this vault: run cmv activity, check they are done, then cmv reclaim --consent <token>"
+            "other devices write to this vault: run cmvlt activity, check they are done, then cmvlt reclaim --consent <token>"
         );
     }
 }
@@ -1311,8 +1311,8 @@ mod tests {
         assert_eq!(pick_device_name(some("Studio"), some("Alice's MacBook"), some("host")), "Studio");
         assert_eq!(pick_device_name(None, some("Alice's MacBook\n"), some("host")), "Alice's MacBook");
         assert_eq!(pick_device_name(some("  "), None, some("alices-mbp.local")), "alices-mbp");
-        assert_eq!(pick_device_name(None, some("bad\u{7}name"), None), "cmv");
-        assert_eq!(pick_device_name(None, None, None), "cmv");
+        assert_eq!(pick_device_name(None, some("bad\u{7}name"), None), "cmvlt");
+        assert_eq!(pick_device_name(None, None, None), "cmvlt");
     }
 
     #[test]

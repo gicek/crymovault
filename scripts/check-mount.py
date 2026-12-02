@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""CrymoMount integration check: migrate a temp directory, run mount-harness on a cmount mount (its own
+"""CrymoMount integration check: migrate a temp directory, run mount-harness on a crymomount mount (its own
 NFSv3 server and macOS's NFS client), and protect / mount / unprotect a temp directory end to
 end.
 
-Run by `make verify-mount`; not part of `make test`. Needs macOS and a built `cmv` / `cmount` (release, or `CMOUNT_TARGET`
+Run by `make verify-mount`; not part of `make test`. Needs macOS and a built `cmvlt` / `crymomount` (release, or `CRYMOMOUNT_TARGET`
 pointing at a debug directory).
 """
 
@@ -18,9 +18,9 @@ import tempfile
 import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TARGET = os.environ.get("CMOUNT_TARGET", os.path.join(REPO, "target", "release"))
-CMV = os.path.join(TARGET, "cmv")
-CMOUNT = os.path.join(TARGET, "cmount")
+TARGET = os.environ.get("CRYMOMOUNT_TARGET", os.path.join(REPO, "target", "release"))
+CMVLT = os.path.join(TARGET, "cmvlt")
+CRYMOMOUNT = os.path.join(TARGET, "crymomount")
 HARNESS = os.path.join(REPO, "scripts", "mount-harness.py")
 ENV = dict(os.environ, CMV_PASSWORD="pw")
 
@@ -41,7 +41,7 @@ def mounted(path):
 def start_mount(vault, state, cache, mountpoint):
     mountpoint = os.path.realpath(mountpoint)
     proc = subprocess.Popen(
-        [CMOUNT, "-v", vault, "--state", state, "--cache", cache, "--not-synced", "mount", mountpoint],
+        [CRYMOMOUNT, "-v", vault, "--state", state, "--cache", cache, "--not-synced", "mount", mountpoint],
         env=ENV,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -49,7 +49,7 @@ def start_mount(vault, state, cache, mountpoint):
     )
     for _ in range(100):
         if proc.poll() is not None:
-            raise SystemExit(f"cmount exited before mounting:\n{proc.stderr.read()}")
+            raise SystemExit(f"crymomount exited before mounting:\n{proc.stderr.read()}")
         if mounted(mountpoint):
             return proc, mountpoint
         time.sleep(0.1)
@@ -86,7 +86,7 @@ def wait_for(condition, what, proc=None, seconds=60):
         if condition():
             return
         if proc is not None and proc.poll() is not None:
-            raise SystemExit(f"cmount exited while waiting for {what}:\n{proc.stdout.read()}\n{proc.stderr.read()}")
+            raise SystemExit(f"crymomount exited while waiting for {what}:\n{proc.stdout.read()}\n{proc.stderr.read()}")
         time.sleep(0.1)
     raise SystemExit(f"timed out waiting for {what}")
 
@@ -120,15 +120,15 @@ def check_protect(root):
     env = dict(ENV, HOME=home)
     vaults = os.path.join(home, "Library", "Application Support", "CrymoVault", "Vaults")
 
-    def cmount(*args, check=True):
-        result = subprocess.run([CMOUNT, *args], env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
+    def crymomount(*args, check=True):
+        result = subprocess.run([CRYMOMOUNT, *args], env=env, text=True, capture_output=True, stdin=subprocess.DEVNULL)
         if check and result.returncode != 0:
-            raise SystemExit(f"cmount {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
+            raise SystemExit(f"crymomount {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
         return result
 
     def background(*args):
         return subprocess.Popen(
-            [CMOUNT, *args], env=env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
+            [CRYMOMOUNT, *args], env=env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
 
     data = os.path.realpath(os.path.join(root, "AppData"))
@@ -161,11 +161,11 @@ def check_protect(root):
     import socket
     sock = socket.socket(socket.AF_UNIX)
     sock.bind(os.path.join(data, "sock"))
-    if cmount("protect", data, "--recovery-key-out", os.path.join(root, "k0"), check=False).returncode == 0:
+    if crymomount("protect", data, "--recovery-key-out", os.path.join(root, "k0"), check=False).returncode == 0:
         raise SystemExit("protect accepted a socket")
     sock.close()
     os.remove(os.path.join(data, "sock"))
-    if cmount("protect", data, check=False).returncode == 0:
+    if crymomount("protect", data, check=False).returncode == 0:
         raise SystemExit("protect ran without a terminal or --recovery-key-out")
     if glob.glob(os.path.join(vaults, "*")) or os.path.exists(os.path.join(root, "k0")):
         raise SystemExit("a refused protect created something")
@@ -201,7 +201,7 @@ def check_protect(root):
             raise SystemExit("a program could write into the unmounted directory")
         except PermissionError:
             pass
-        if cmount("protect", data, "--recovery-key-out", os.path.join(root, "k1"), check=False).returncode == 0:
+        if crymomount("protect", data, "--recovery-key-out", os.path.join(root, "k1"), check=False).returncode == 0:
             raise SystemExit("protect ran twice")
 
         proc = background("mount", data)
@@ -216,7 +216,7 @@ def check_protect(root):
         stop_mount(proc, data)
         started.clear()
 
-        cmount("unprotect", data)
+        crymomount("unprotect", data)
         with open(os.path.join(data, "sessions", "active.jsonl")) as fh:
             if not fh.read().endswith('{"n": "after"}\n'):
                 raise SystemExit("a line appended through the mount was lost")
@@ -231,7 +231,7 @@ def check_protect(root):
                   if name.endswith((".cbor", ".mount", ".migrate", ".pages")) and name != "mounts.cbor"]
         if os.listdir(vaults) or states:
             raise SystemExit("unprotect left the vault or its state")
-        if cmount("mount", data, check=False).returncode == 0:
+        if crymomount("mount", data, check=False).returncode == 0:
             raise SystemExit("mount accepted an unprotected directory")
 
         empty = os.path.realpath(os.path.join(root, "Empty"))
@@ -243,7 +243,7 @@ def check_protect(root):
             fh.write("new\n")
         stop_mount(proc, empty)
         started.clear()
-        cmount("unprotect", empty)
+        crymomount("unprotect", empty)
         with open(os.path.join(empty, "new.txt")) as fh:
             if fh.read() != "new\n":
                 raise SystemExit("unprotect lost a file written through the mount")
@@ -259,21 +259,21 @@ def check_recover(root):
     os.mkdir(home)
     env = dict(ENV, HOME=home)
 
-    def cmount(*args, check=True, extra=None):
+    def crymomount(*args, check=True, extra=None):
         result = subprocess.run(
-            [CMOUNT, *args],
+            [CRYMOMOUNT, *args],
             env=dict(env, **(extra or {})),
             text=True,
             capture_output=True,
             stdin=subprocess.DEVNULL,
         )
         if check and result.returncode != 0:
-            raise SystemExit(f"cmount {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
+            raise SystemExit(f"crymomount {' '.join(args)} failed:\n{result.stdout}\n{result.stderr}")
         return result
 
     def background(*args, extra=None):
         return subprocess.Popen(
-            [CMOUNT, *args],
+            [CRYMOMOUNT, *args],
             env=dict(env, **(extra or {})),
             text=True,
             stdin=subprocess.DEVNULL,
@@ -300,8 +300,8 @@ def check_recover(root):
         #    deleted; running protect again compares and finishes.
         data, expected = fill("Incomplete", read_only=True)
         key = os.path.join(root, "k-incomplete")
-        result = cmount("protect", data, "--recovery-key-out", key, check=False,
-                        extra={"CMOUNT_TEST_AFTER_COMPARE": "stop"})
+        result = crymomount("protect", data, "--recovery-key-out", key, check=False,
+                        extra={"CRYMOMOUNT_TEST_AFTER_COMPARE": "stop"})
         if result.returncode == 0 or "did not finish" not in result.stderr:
             raise SystemExit(f"an unfinished check did not stop protect:\n{result.stdout}\n{result.stderr}")
         if mounted(data):
@@ -320,7 +320,7 @@ def check_recover(root):
         # 1b. unprotect that stops right after the export was verified and registered
         #     (`swapped`); the export is then deleted by hand. The next unprotect exports
         #     again instead of deleting the vault.
-        result = cmount("unprotect", data, check=False, extra={"CMOUNT_TEST_STOP_AT_SWAPPED": "1"})
+        result = crymomount("unprotect", data, check=False, extra={"CRYMOMOUNT_TEST_STOP_AT_SWAPPED": "1"})
         if result.returncode == 0:
             raise SystemExit("unprotect did not stop at swapped")
         exports = glob.glob(data + ".crymo-export-*")
@@ -330,7 +330,7 @@ def check_recover(root):
             for name in dirnames:
                 os.chmod(os.path.join(dirpath, name), 0o755)
         shutil.rmtree(exports[0])
-        cmount("unprotect", data)
+        crymomount("unprotect", data)
         if glob.glob(data + ".crymo-export-*") or tree(data) != expected:
             raise SystemExit("unprotect after a lost export did not restore the directory")
         if glob.glob(os.path.join(home, "Library", "Application Support", "CrymoVault", "Vaults", "*")):
@@ -340,16 +340,16 @@ def check_recover(root):
         #    protect clears the dead mount, compares and finishes.
         data, expected = fill("Killed")
         key = os.path.join(root, "k-killed")
-        proc = background("protect", data, "--recovery-key-out", key, extra={"CMOUNT_TEST_AFTER_COMPARE": "hang"})
+        proc = background("protect", data, "--recovery-key-out", key, extra={"CRYMOMOUNT_TEST_AFTER_COMPARE": "hang"})
         started.append((proc, data))
         wait_for(lambda: mounted(data), "the hanging protect to mount", proc)
         time.sleep(1.0)
         # While that protect holds the directory, a second protect or an unprotect of the
         # same directory is refused at once instead of starting a second migration.
         for args in (("protect", data, "--recovery-key-out", os.path.join(root, "k-second")), ("unprotect", data)):
-            result = cmount(*args, check=False)
-            if result.returncode == 0 or "another cmount" not in result.stderr:
-                raise SystemExit(f"cmount {args[0]} ran alongside a protect of the same directory:\n{result.stderr}")
+            result = crymomount(*args, check=False)
+            if result.returncode == 0 or "another CrymoMount process" not in result.stderr:
+                raise SystemExit(f"crymomount {args[0]} ran alongside a protect of the same directory:\n{result.stderr}")
         if os.path.exists(os.path.join(root, "k-second")):
             raise SystemExit("the refused protect created a recovery key file")
         os.kill(proc.pid, 9)
@@ -367,7 +367,7 @@ def check_recover(root):
             raise SystemExit("the protect resumed over a dead mount does not match the original")
         stop_mount(proc, data)
         started.clear()
-        print(f"protect recovery: ok (read-only directory, unfinished check, lost export, second cmount refused, kill -9; mount lingered: {lingered})")
+        print(f"protect recovery: ok (read-only directory, unfinished check, lost export, second crymomount refused, kill -9; mount lingered: {lingered})")
     finally:
         for proc, point in reversed(started):
             stop_mount(proc, point, force=True)
@@ -382,7 +382,7 @@ def check_xattr(root):
     data = os.path.realpath(os.path.join(root, "Tagged"))
     os.mkdir(data)
     proc = subprocess.Popen(
-        [CMOUNT, "protect", data, "--recovery-key-out", os.path.join(root, "k-xattr")],
+        [CRYMOMOUNT, "protect", data, "--recovery-key-out", os.path.join(root, "k-xattr")],
         env=env, text=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
@@ -400,7 +400,7 @@ def check_xattr(root):
         # Extended attributes are not kept: the sidecar never enters the vault,
         # so after a remount the file is there without its attribute.
         stop_mount(proc, data)
-        proc = subprocess.Popen([CMOUNT, "mount", data], env=env, text=True,
+        proc = subprocess.Popen([CRYMOMOUNT, "mount", data], env=env, text=True,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         wait_for(lambda: mounted(data), "remount of the tagged directory", proc)
         with open(os.path.join(data, "renamed.txt")) as fh:
@@ -430,7 +430,7 @@ def check_json(root):
 
     def start(*args, password="pw\n"):
         proc = subprocess.Popen(
-            [CMOUNT, "--json", "--password-stdin", *args],
+            [CRYMOMOUNT, "--json", "--password-stdin", *args],
             env=env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
         proc.stdin.write(password)
@@ -446,15 +446,15 @@ def check_json(root):
                 proc.stdin.flush()
             if event["event"] in (name, "error"):
                 return event
-        raise SystemExit(f"cmount exited before {name}: {seen}\n{proc.stderr.read()}")
+        raise SystemExit(f"crymomount exited before {name}: {seen}\n{proc.stderr.read()}")
 
     def run_json(*args, password=None):
-        command = [CMOUNT, "--json", *args] + (["--password-stdin"] if password else [])
+        command = [CRYMOMOUNT, "--json", *args] + (["--password-stdin"] if password else [])
         result = subprocess.run(command, env=env, text=True, input=password, capture_output=True)
         return result.returncode, [json.loads(line) for line in result.stdout.splitlines()]
 
     def status_proc():
-        return subprocess.Popen([CMOUNT, "--json", "status"], env=env, text=True, stdout=subprocess.PIPE)
+        return subprocess.Popen([CRYMOMOUNT, "--json", "status"], env=env, text=True, stdout=subprocess.PIPE)
 
     data = os.path.realpath(os.path.join(root, "JsonData"))
     os.makedirs(os.path.join(data, "logs"))
@@ -555,23 +555,23 @@ def harness(*args):
 
 
 def main():
-    for path in (CMV, CMOUNT):
+    for path in (CMVLT, CRYMOMOUNT):
         if not os.path.isfile(path):
             raise SystemExit(f"missing {path}; build it first")
-    with tempfile.TemporaryDirectory(prefix="cmount-check-") as root:
+    with tempfile.TemporaryDirectory(prefix="crymomount-check-") as root:
         vault = os.path.join(root, "vault")
         state = os.path.join(root, "state.cbor")
         cache = os.path.join(root, "cache")
         mountpoint = os.path.join(root, "mnt")
         os.mkdir(vault)
         os.mkdir(mountpoint)
-        run([CMV, "-v", vault, "--state", state, "create"], stdout=subprocess.DEVNULL)
+        run([CMVLT, "-v", vault, "--state", state, "create"], stdout=subprocess.DEVNULL)
 
         nested_state = os.path.join(cache, "state.cbor")
         os.mkdir(cache)
         shutil.copyfile(state, nested_state)
         overlap = subprocess.run(
-            [CMOUNT, "-v", vault, "--state", nested_state, "--cache", cache, "--not-synced", "mount", mountpoint],
+            [CRYMOMOUNT, "-v", vault, "--state", nested_state, "--cache", cache, "--not-synced", "mount", mountpoint],
             env=ENV, capture_output=True, text=True, timeout=15,
         )
         if overlap.returncode == 0 or "separate paths" not in overlap.stderr:
@@ -629,8 +629,8 @@ def main():
             vault2 = os.path.join(root, "vault2")
             state2 = os.path.join(root, "state2.cbor")
             os.mkdir(vault2)
-            run([CMV, "-v", vault2, "--state", state2, "create"], stdout=subprocess.DEVNULL)
-            run([CMOUNT, "-v", vault2, "--state", state2, "--not-synced", "migrate", "--source", source, "--work", work])
+            run([CMVLT, "-v", vault2, "--state", state2, "create"], stdout=subprocess.DEVNULL)
+            run([CRYMOMOUNT, "-v", vault2, "--state", state2, "--not-synced", "migrate", "--source", source, "--work", work])
             cache2 = os.path.join(root, "cache2")
             proc, mount2 = start_mount(vault2, state2, cache2, source)
             started.append((proc, mount2))
@@ -640,7 +640,7 @@ def main():
             if os.listdir(os.path.join(mount2, "empty")):
                 raise SystemExit("migrated empty directory is not empty")
             stop_mount(proc, mount2)
-            run([CMOUNT, "-v", vault2, "--state", state2, "rollback", "--work", work])
+            run([CRYMOMOUNT, "-v", vault2, "--state", state2, "rollback", "--work", work])
             with open(os.path.join(source, "nested", "a.txt")) as fh:
                 if fh.read() != "alpha\n":
                     raise SystemExit("rollback did not restore the source")

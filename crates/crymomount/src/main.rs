@@ -1,4 +1,4 @@
-//! `cmount`: protect a directory with a CrymoVault and mount it in place. The command line
+//! `crymomount`: protect a directory with a CrymoVault and mount it in place. The command line
 //! lives in `cli.rs`; it drives the macOS NFS client and `getmntinfo`, so the binary is a
 //! stub elsewhere.
 
@@ -14,6 +14,6 @@ fn main() {
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
-    eprintln!("cmount: macOS only");
+    eprintln!("crymomount: macOS only");
     std::process::exit(2);
 }

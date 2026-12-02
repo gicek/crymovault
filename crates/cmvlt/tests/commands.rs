@@ -5,8 +5,8 @@ use std::process::{Command, Output};
 
 const PW: &str = "commands test password";
 
-fn cmv(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cmv"));
+fn cmvlt(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cmvlt"));
     command
         .arg("--vault")
         .arg(root.join("vault"))
@@ -23,13 +23,13 @@ fn cmv(root: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     command.output().unwrap()
 }
 fn ok(root: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let output = cmv(root, args, env);
-    assert!(output.status.success(), "cmv {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    let output = cmvlt(root, args, env);
+    assert!(output.status.success(), "cmvlt {args:?}: {}", String::from_utf8_lossy(&output.stderr));
     String::from_utf8(output.stdout).unwrap()
 }
 fn failure(root: &Path, args: &[&str], env: &[(&str, &str)]) -> String {
-    let output = cmv(root, args, env);
-    assert!(!output.status.success(), "cmv {args:?} should fail");
+    let output = cmvlt(root, args, env);
+    assert!(!output.status.success(), "cmvlt {args:?} should fail");
     String::from_utf8(output.stderr).unwrap()
 }
 
@@ -114,7 +114,7 @@ fn preview_prints_what_the_upload_found_and_refresh_works_it_out_after_an_edit()
     let local = root.join("thumb.png");
     std::fs::write(&local, &thumb).unwrap();
     assert_eq!(ok(root, &["thumbnail", "set", "/photo.png", local.to_str().unwrap()], &[]), "thumbnail set\n");
-    let got = cmv(root, &["thumbnail", "get", "/photo.png", "-"], &[]);
+    let got = cmvlt(root, &["thumbnail", "get", "/photo.png", "-"], &[]);
     assert!(got.status.success());
     assert!(got.stdout.starts_with(b"\x89PNG") && !got.stdout.windows(4).any(|w| w == b"tEXt"));
     assert!(
@@ -164,7 +164,7 @@ fn an_interrupted_upload_is_listed_as_incomplete_and_can_be_removed() {
     let root = temp.path();
     ok(root, &["create"], &[]);
     // An upload whose source ends early stops after announcing it (made through the library:
-    // a local file shrinking between cmv's size check and its read is a race to arrange).
+    // a local file shrinking between cmvlt's size check and its read is a race to arrange).
     let store = std::sync::Arc::new(crymovault::LocalStore::new(root.join("vault")));
     let state = root.join("state.cbor");
     let (file, device) = crymovault::FileState::open(&state).unwrap();
@@ -217,7 +217,7 @@ fn deletions_are_counted_and_compacted_and_another_writer_stops_it() {
     assert!(out.contains("2 deleted entries: 2 compact, 0 full"), "{out}");
     assert_eq!(ok(root, &["ls", "/"], &[]).lines().count(), 1, "f2 still there");
     // Another device (its own state file) writes: compaction is refused from then on.
-    let other = Command::new(env!("CARGO_BIN_EXE_cmv"))
+    let other = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
         .arg("--vault")
         .arg(root.join("vault"))
         .arg("--state")
@@ -246,7 +246,7 @@ fn with_another_device_writing_reclaiming_waits_for_consent_from_the_activity() 
     ok(root, &["put", &doc, "/"], &[]);
     // Another device, with its own state file.
     let other = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_cmv"))
+        let out = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
             .arg("--vault")
             .arg(root.join("vault"))
             .arg("--state")
@@ -261,7 +261,7 @@ fn with_another_device_writing_reclaiming_waits_for_consent_from_the_activity() 
     other(&["mkdir", "/from-other"]);
     let waiting = ok(root, &["--not-synced", "reclaim"], &[]);
     assert!(waiting.starts_with("NeedsConsent"), "{waiting}");
-    assert!(waiting.contains("cmv activity"), "{waiting}");
+    assert!(waiting.contains("cmvlt activity"), "{waiting}");
     // The activity names both devices and what they did, and ends with the token.
     let activity = ok(root, &["activity"], &[]);
     assert!(activity.contains("(this device)"), "{activity}");
@@ -296,7 +296,7 @@ fn an_occupied_state_path_leaves_the_vault_uncreated() {
     let root = temp.path();
     let state = root.join("state.cbor");
     std::fs::write(&state, b"occupied").unwrap();
-    let out = cmv(root, &["create"], &[]);
+    let out = cmvlt(root, &["create"], &[]);
     assert!(!out.status.success());
     assert!(out.stdout.is_empty());
     assert!(!root.join("vault/main.crymovault").exists());
@@ -323,12 +323,12 @@ fn thumbnail_get_says_when_there_is_none_and_writes_a_local_file_like_get() {
     let out = root.join("thumb.png");
     // The CLI's own message reaches the terminal, not the generic one.
     let missing = failure(root, &["thumbnail", "get", "/doc.txt", out.to_str().unwrap()], &[]);
-    assert_eq!(missing.trim(), "cmv: the file has no thumbnail");
+    assert_eq!(missing.trim(), "cmvlt: the file has no thumbnail");
     assert!(!out.exists());
     let image = root.join("image.png");
     std::fs::write(&image, tiny_png()).unwrap();
     ok(root, &["thumbnail", "set", "/doc.txt", image.to_str().unwrap()], &[]);
-    let shown = cmv(root, &["thumbnail", "get", "/doc.txt", "-"], &[]);
+    let shown = cmvlt(root, &["thumbnail", "get", "/doc.txt", "-"], &[]);
     assert!(shown.status.success());
     // To a file: the same bytes, complete, with no temporary left beside it.
     ok(root, &["thumbnail", "get", "/doc.txt", out.to_str().unwrap()], &[]);
@@ -359,10 +359,10 @@ fn thumbnail_set_refuses_an_oversized_image_before_reading_it() {
     bytes.resize(crymovault::MAX_THUMBNAIL + 1, 0);
     std::fs::write(&big, &bytes).unwrap();
     let refused = failure(root, &["thumbnail", "set", "/doc.txt", big.to_str().unwrap()], &[]);
-    assert_eq!(refused.trim(), "cmv: the local image is larger than the 64 KiB thumbnail limit");
+    assert_eq!(refused.trim(), "cmvlt: the local image is larger than the 64 KiB thumbnail limit");
     assert!(!ok(root, &["preview", "/doc.txt"], &[]).contains("thumbnail"));
     let missing = failure(root, &["thumbnail", "set", "/doc.txt", root.join("none.png").to_str().unwrap()], &[]);
-    assert_eq!(missing.trim(), "cmv: cannot open local file");
+    assert_eq!(missing.trim(), "cmvlt: cannot open local file");
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn exit_codes_tell_usage_wrong_secrets_and_a_busy_state_apart() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
     ok(root, &["create"], &[]);
-    let code = |args: &[&str], env: &[(&str, &str)]| cmv(root, args, env).status.code();
+    let code = |args: &[&str], env: &[(&str, &str)]| cmvlt(root, args, env).status.code();
     assert_eq!(code(&["ls"], &[("CMV_PASSWORD", "not the password")]), Some(3), "wrong password");
     assert_eq!(code(&["recover", root.join("out").to_str().unwrap()], &[("CMV_PASSWORD", "wrong")]), Some(3));
     assert_eq!(code(&["--recovery", "ls"], &[("CMV_RECOVERY_KEY", "not a key")]), Some(3), "a bad recovery key");
@@ -458,22 +458,23 @@ fn exit_codes_tell_usage_wrong_secrets_and_a_busy_state_apart() {
     assert_eq!(code(&["ls", "--bogus"], &[]), Some(2), "usage");
     // Another process holds this device's state file: 4, and nothing else is reported.
     let lock = crymovault::lock_state(&root.join("state.cbor")).unwrap();
-    let busy = cmv(root, &["ls"], &[]);
+    let busy = cmvlt(root, &["ls"], &[]);
     assert_eq!(busy.status.code(), Some(4));
     assert!(String::from_utf8(busy.stderr).unwrap().contains("in use"));
     drop(lock);
     assert_eq!(code(&["ls"], &[]), Some(0));
     // --vault is required by every command that opens a vault.
-    let without = Command::new(env!("CARGO_BIN_EXE_cmv"))
+    let without = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
         .args(["--state", root.join("state.cbor").to_str().unwrap(), "ls"])
         .env("CMV_PASSWORD", PW)
         .output()
         .unwrap();
     assert_eq!(without.status.code(), Some(2));
     assert!(String::from_utf8(without.stderr).unwrap().contains("--vault"));
-    let probe = Command::new(env!("CARGO_BIN_EXE_cmv")).args(["probe", root.join("notes").to_str().unwrap()]).output();
+    let probe =
+        Command::new(env!("CARGO_BIN_EXE_cmvlt")).args(["probe", root.join("notes").to_str().unwrap()]).output();
     assert_eq!(probe.unwrap().status.code(), Some(1), "probe needs no vault; the missing local file fails it");
-    let help = Command::new(env!("CARGO_BIN_EXE_cmv")).arg("--help").output().unwrap();
+    let help = Command::new(env!("CARGO_BIN_EXE_cmvlt")).arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("Exit codes:") && help.contains("  4  "), "{help}");
 }
@@ -482,17 +483,17 @@ fn exit_codes_tell_usage_wrong_secrets_and_a_busy_state_apart() {
 fn the_device_label_is_announced_when_a_device_is_new_to_the_vault() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let created = cmv(root, &["create"], &[("CMV_DEVICE_NAME", "Laptop")]);
+    let created = cmvlt(root, &["create"], &[("CMV_DEVICE_NAME", "Laptop")]);
     assert!(created.status.success());
     let stderr = String::from_utf8(created.stderr).unwrap();
     assert!(stderr.contains("joins the vault as \"Laptop\"") && stderr.contains("CMV_DEVICE_NAME"), "{stderr}");
     assert!(!String::from_utf8(created.stdout).unwrap().contains("Laptop"), "the notice is not output");
     // The same device again: its state file exists, nothing is announced.
-    let again = cmv(root, &["ls"], &[("CMV_DEVICE_NAME", "Laptop")]);
+    let again = cmvlt(root, &["ls"], &[("CMV_DEVICE_NAME", "Laptop")]);
     assert!(again.status.success());
     assert!(!String::from_utf8(again.stderr).unwrap().contains("joins"), "known device");
     // A new state file is a new device, under the name it is given.
-    let other = Command::new(env!("CARGO_BIN_EXE_cmv"))
+    let other = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
         .arg("--vault")
         .arg(root.join("vault"))
         .arg("--state")
@@ -513,7 +514,7 @@ fn the_device_label_is_announced_when_a_device_is_new_to_the_vault() {
     let members = ok(root, &["members"], &[]);
     assert!(members.lines().any(|l| l.contains("Phone") && l.contains("(retired)")));
     assert!(ok(root, &["activity"], &[]).contains("consent token: none"));
-    let bad = cmv(root, &["retire", "not-an-id"], &[]);
+    let bad = cmvlt(root, &["retire", "not-an-id"], &[]);
     assert!(!bad.status.success());
     assert!(String::from_utf8(bad.stderr).unwrap().contains("invalid writer identity"));
 }

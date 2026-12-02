@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::Arc;
 
-use cmount::{Entry, Home, Registry, Stage};
+use crymomount::{Entry, Home, Registry, Stage};
 use crymovault::{
     Access, DeviceState, FileState, Id, KdfParams, LocalStore, MemoryState, Secret, SystemClock, Vault, VaultConfig,
 };
@@ -62,17 +62,17 @@ impl Folder {
     }
 
     fn command(&self, pause: bool) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_cmount"));
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_crymomount"));
         cmd.env("HOME", self.home.root())
             .env_remove("XDG_DATA_HOME")
             .env("CMV_PASSWORD", "pw")
-            .env_remove("CMOUNT_TEST_STOP_AT_RETIREMENT")
-            .env_remove("CMOUNT_TEST_STOP_AT_SWAPPED")
+            .env_remove("CRYMOMOUNT_TEST_STOP_AT_RETIREMENT")
+            .env_remove("CRYMOMOUNT_TEST_STOP_AT_SWAPPED")
             .arg("--json")
             .arg("unprotect")
             .arg(&self.target);
         if pause {
-            cmd.env("CMOUNT_TEST_STOP_AT_SWAPPED", "1");
+            cmd.env("CRYMOMOUNT_TEST_STOP_AT_SWAPPED", "1");
         }
         cmd
     }
@@ -175,7 +175,7 @@ fn a_canonical_filename_alone_cannot_authorize_removal() {
 #[test]
 fn interrupted_cleanup_rechecks_the_installed_plaintext() {
     let folder = Folder::new();
-    let output = folder.command(false).env("CMOUNT_TEST_STOP_AT_RETIREMENT", "1").output().unwrap();
+    let output = folder.command(false).env("CRYMOMOUNT_TEST_STOP_AT_RETIREMENT", "1").output().unwrap();
     assert!(!output.status.success());
     assert!(!folder.entry.vault.exists());
     let retired =

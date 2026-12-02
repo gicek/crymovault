@@ -26,12 +26,12 @@ permissive licenses; there is no copyleft code in the product.
 | data-encoding | 2.11.1 | MIT | Base32 for object names and the recovery key |
 | unicode-normalization | 0.1.25 | MIT OR Apache-2.0 | NFC normalization of file names and passwords |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | Error types |
-| clap | 4.6.7 | MIT OR Apache-2.0 | Command-line parsing (`cmv` and `cmount`) |
-| rpassword (with rtoolbox 0.0.6) | 7.5.4 | Apache-2.0 | Hidden terminal input of passwords and recovery keys (`cmv` and `cmount`) |
+| clap | 4.6.7 | MIT OR Apache-2.0 | Command-line parsing (`cmvlt` and `crymomount`) |
+| rpassword (with rtoolbox 0.0.6) | 7.5.4 | Apache-2.0 | Hidden terminal input of passwords and recovery keys (`cmvlt` and `crymomount`) |
 | rustix | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Handle-relative file operations (`openat`, `linkat`) that confine recovery output to its directory and prevent symlink escapes |
-| libc | 0.2.189 | MIT OR Apache-2.0 | `gethostname` for the default device name in `cmv`; `mkfifo` when `cmount` exports named pipes |
+| libc | 0.2.189 | MIT OR Apache-2.0 | `gethostname` for the default device name in `cmvlt`; `mkfifo` when `crymomount` exports named pipes |
 | miniz_oxide (with adler2 2.0.1) | 0.9.1 | MIT OR Zlib OR Apache-2.0 | Inflating deflate-compressed thumbnail entries inside Office, ODF and iWork packages, with a bounded output size |
-| tempfile | 3.27.0 | MIT OR Apache-2.0 | Temporary directories in tests; atomic writes of local state and objects; temporary files for downloads in `cmv` |
+| tempfile | 3.27.0 | MIT OR Apache-2.0 | Temporary directories in tests; atomic writes of local state and objects; temporary files for downloads in `cmvlt` |
 
 Transitive dependencies are those resolved in `Cargo.lock`; all of their licenses are on
 the allow-list and checked by cargo-deny.

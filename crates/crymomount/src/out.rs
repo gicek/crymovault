@@ -1,4 +1,4 @@
-//! What `cmount` tells its caller: lines of text for a person, or with `--json` one JSON object
+//! What `crymomount` tells its caller: lines of text for a person, or with `--json` one JSON object
 //! per line for integrating applications. Write errors are ignored: a caller that quit and closed
 //! the pipe must not stop a mount that programs are using.
 

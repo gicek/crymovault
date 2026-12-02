@@ -1,12 +1,19 @@
 [package]
-name = "cmount"
+name = "crymomount"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "CrymoMount: serves a CrymoVault vault as a directory on macOS over a built-in NFSv3 server"
-categories = ["filesystem", "cryptography"]
+keywords = ["encryption", "vault", "mount", "nfs", "macos"]
+categories = ["filesystem", "cryptography", "command-line-utilities"]
+readme = "../../README.md"
+
+[package.metadata.docs.rs]
+# The mount drives the macOS NFS client; elsewhere the crate is a stub.
+default-target = "aarch64-apple-darwin"
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [dependencies]
 crymovault = { path = "../crymovault", version = "0.1.0" }

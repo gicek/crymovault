@@ -2,7 +2,7 @@
 use std::process::{Command, Output};
 
 fn run(root: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cmv"))
+    Command::new(env!("CARGO_BIN_EXE_cmvlt"))
         .arg("--vault")
         .arg(root.join("vault"))
         .arg("--state")

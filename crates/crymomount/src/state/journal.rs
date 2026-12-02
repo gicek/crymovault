@@ -89,7 +89,7 @@ fn cache_file(name: &str) -> bool {
 }
 
 /// The write cache's files in `dir` and their bytes (none when the directory is missing):
-/// what `cmount cache discard` announces.
+/// what `crymomount cache discard` announces.
 pub fn cache_files(dir: &Path) -> Result<(usize, u64), Fail> {
     let (mut files, mut bytes) = (0, 0);
     let items = match std::fs::read_dir(dir) {
@@ -107,7 +107,7 @@ pub fn cache_files(dir: &Path) -> Result<(usize, u64), Fail> {
     Ok((files, bytes))
 }
 
-/// Removes the write cache's files from `dir` (`cmount cache discard`); the device's record
+/// Removes the write cache's files from `dir` (`crymomount cache discard`); the device's record
 /// of the cache is reset by the caller first.
 pub fn remove_cache_files(dir: &Path) -> Result<(), Fail> {
     let items = match std::fs::read_dir(dir) {

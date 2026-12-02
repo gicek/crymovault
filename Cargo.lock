@@ -248,31 +248,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c133bc6a41be0d194c306b5506d15e6feeea7b1d6604bd3f8310dfb2ca96486"
 
 [[package]]
-name = "cmount"
-version = "0.1.1"
-dependencies = [
- "ciborium",
- "clap",
- "crymovault",
- "libc",
- "rpassword",
- "rustix",
- "serde",
- "sha2",
- "tempfile",
- "thiserror",
- "unicode-normalization",
- "zeroize",
-]
-
-[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
-name = "cmv"
+name = "cmvlt"
 version = "0.1.1"
 dependencies = [
  "clap",
@@ -316,6 +298,24 @@ name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+
+[[package]]
+name = "crymomount"
+version = "0.1.1"
+dependencies = [
+ "ciborium",
+ "clap",
+ "crymovault",
+ "libc",
+ "rpassword",
+ "rustix",
+ "serde",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
+ "zeroize",
+]
 
 [[package]]
 name = "crymovault"

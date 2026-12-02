@@ -114,7 +114,7 @@ pub struct VaultConfig {
     pub upload_parallelism: usize,
     /// Register content versions this device drops, for [`Vault::reclaim_retired`] (only on
     /// storage without complete listings). Off by default: an integrator that never offers
-    /// that reclaim would only grow its device state (`cmv` turns it on).
+    /// that reclaim would only grow its device state (`cmvlt` turns it on).
     pub register_retired: bool,
     /// A directory of this device that keeps metadata pages across sessions, at most
     /// `DISK_CAPACITY` of them, so unlocking again does not download pages it

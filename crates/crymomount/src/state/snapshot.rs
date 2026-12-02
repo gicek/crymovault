@@ -390,7 +390,7 @@ impl Tree {
             return Err(Fail::Bad("write cache is not a CrymoMount snapshot"));
         }
         if bytes[MAGIC.len()] != SNAP_VERSION {
-            return Err(Fail::Bad("write cache is from another version of cmount"));
+            return Err(Fail::Bad("write cache is from another version of CrymoMount"));
         }
         let mut id = [0u8; 16];
         id.copy_from_slice(&bytes[MAGIC.len() + 1..MAGIC.len() + 17]);

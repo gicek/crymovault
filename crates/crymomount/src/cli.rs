@@ -1,4 +1,4 @@
-//! The `cmount` command line: protect a directory with a CrymoVault and mount it in place.
+//! The `crymomount` command line: protect a directory with a CrymoVault and mount it in place.
 //!
 //! With `--json` every report is one JSON object per line on stdout (the machine interface
 //! in docs/MOUNT.md); with `--password-stdin` the password is the first line of stdin.
@@ -14,7 +14,7 @@ use crymovault::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-use cmount::{
+use crymomount::{
     Entry, Fail, Home, Migrate, RECLAIM_BATCH_OBJECTS, Registry, Session, Stage, discard, export, guard, hold,
     is_mount_point, is_own_mount, nonempty, open_files, preflight, resolved, separate, sync_directory, sync_parent,
     unguard, verify_export,
@@ -23,7 +23,7 @@ use cmount::{
 use crate::out::{self, V, event, say};
 
 #[derive(Parser)]
-#[command(name = "cmount", version, about = "Protect a directory with a CrymoVault and mount it in place")]
+#[command(name = "crymomount", version, about = "Protect a directory with a CrymoVault and mount it in place")]
 struct Cli {
     /// Vault directory, for `mount` of a vault that was not created by `protect`, and for
     /// `migrate` / `rollback` (default there: `.`).
@@ -76,12 +76,12 @@ enum Command {
         #[arg(long)]
         work: PathBuf,
     },
-    /// List protected directories: stage, whether mounted, whether a cmount process has the vault open.
+    /// List protected directories: stage, whether mounted, whether a CrymoMount process has the vault open.
     Status,
     /// Unmount a protected directory and wait until its write cache is committed.
     Unmount {
         dir: PathBuf,
-        /// Unmount even while programs use it, or when its cmount process is gone.
+        /// Unmount even while programs use it, or when its CrymoMount process is gone.
         #[arg(long)]
         force: bool,
     },
@@ -194,13 +194,13 @@ fn progress(stage: &'static str) -> impl FnMut(usize, usize) {
     }
 }
 
-/// Whether a cmount process has this entry's vault open (it holds the device state lock). A
+/// Whether a CrymoMount process has this entry's vault open (it holds the device state lock). A
 /// lock that cannot be checked counts as held.
 fn in_use(home: &Home, entry: &Entry) -> bool {
     entry
         .vault_id
         .as_ref()
-        .and_then(|id| cmount::checked_id(id).ok())
+        .and_then(|id| crymomount::checked_id(id).ok())
         .is_some_and(|id| crymovault::state_in_use(&home.state(id)).unwrap_or(true))
 }
 
@@ -221,7 +221,7 @@ fn status() -> Result<(), Fail> {
         );
         let state = match (mounted, busy) {
             (true, true) => "mounted",
-            (true, false) => "mounted, but its cmount process is gone (cmount unmount --force)",
+            (true, false) => "mounted, but its CrymoMount process is gone (crymomount unmount --force)",
             (false, true) => "busy",
             (false, false) => "not mounted",
         };
@@ -242,7 +242,7 @@ fn unmount_command(dir: &Path, force: bool) -> Result<(), Fail> {
         if force {
             args.push("-f");
         }
-        let unmounted = std::process::Command::new(cmount::tool("umount"))
+        let unmounted = std::process::Command::new(crymomount::tool("umount"))
             .env_remove("CMV_PASSWORD")
             .args(&args)
             .arg(&target)
@@ -281,12 +281,14 @@ fn cache_discard(dir: &Path, yes: bool) -> Result<(), Fail> {
     let target = resolved(dir);
     let _held = hold(&home, &target)?;
     let entry = Registry::get(&home, &target)?.ok_or(Fail::Bad("the directory is not protected"))?;
-    let id = cmount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Bad("the registry entry has no vault"))?)?;
+    let id = crymomount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Bad("the registry entry has no vault"))?)?;
     if is_mount_point(&target)? {
-        return Err(Fail::Bad("unmount the directory first (cmount unmount <dir>, --force if its process is gone)"));
+        return Err(Fail::Bad(
+            "unmount the directory first (crymomount unmount <dir>, --force if its process is gone)",
+        ));
     }
     let cache = home.cache(id);
-    let (files, bytes) = cmount::cache_files(&cache)?;
+    let (files, bytes) = crymomount::cache_files(&cache)?;
     event(
         "cache",
         &[("dir", V::S(&target.display().to_string())), ("files", V::N(files as u64)), ("bytes", V::N(bytes))],
@@ -311,7 +313,7 @@ fn cache_discard(dir: &Path, yes: bool) -> Result<(), Fail> {
     let (file, mut device) = FileState::open(home.state(id))?;
     device.discard_mount_cache();
     file.save(&device)?;
-    cmount::remove_cache_files(&cache)?;
+    crymomount::remove_cache_files(&cache)?;
     event("cache_discarded", &[("dir", V::S(&target.display().to_string())), ("files", V::N(files as u64))]);
     say(&format!("discarded the write cache of {}", target.display()));
     Ok(())
@@ -325,10 +327,10 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
     let resuming = registered.is_some();
     let mut entry = match registered {
         Some(entry) if entry.stage == Stage::Protected => {
-            return Err(Fail::Bad("the directory is already protected; use cmount mount"));
+            return Err(Fail::Bad("the directory is already protected; use crymomount mount"));
         }
         Some(entry) if entry.stage.unprotecting() => {
-            return Err(Fail::Bad("unprotect has not finished; run cmount unprotect again"));
+            return Err(Fail::Bad("unprotect has not finished; run crymomount unprotect again"));
         }
         Some(entry) => {
             say(&format!("resuming protect of {}", target.display()));
@@ -380,7 +382,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
         stage("checking", "checking …");
         preflight(&home, &target, &parent)?;
         check_open(&target)?;
-        let linked = cmount::hard_links(&target)?;
+        let linked = crymomount::hard_links(&target)?;
         if !linked.is_empty() {
             event("note", &[("kind", V::S("hard_links")), ("items", V::L(&linked))]);
             say("note: these files have hard links; each path becomes a separate file in the vault:");
@@ -428,7 +430,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
         if path.try_exists()? {
             return Err(Fail::Bad("the state file already exists"));
         }
-        device.set_label("cmount");
+        device.set_label("crymomount");
         entry.vault_id = Some(id);
         entry.stage = Stage::KeyPending;
         Registry::set(&home, &target, &entry)?;
@@ -444,7 +446,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
         // anything (lsof, chmod, the next mount) touches the directory.
         if is_mount_point(&target)? {
             if entry.vault_id.as_ref().is_some_and(|_| in_use(&home, &entry)) {
-                return Err(Fail::Bad("the directory is mounted by another cmount process"));
+                return Err(Fail::Bad("the directory is mounted by another CrymoMount process"));
             }
             if !is_own_mount(&target)? {
                 return Err(Fail::Bad("something else is mounted on the directory; unmount it first"));
@@ -452,7 +454,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
             unmount(&target);
             if is_mount_point(&target)? {
                 return Err(Fail::Bad(
-                    "the directory is mounted and could not be unmounted; try cmount unmount --force",
+                    "the directory is mounted and could not be unmounted; try crymomount unmount --force",
                 ));
             }
         }
@@ -463,7 +465,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
     };
 
     let id = entry.vault_id.clone().ok_or(Fail::Bad("the registry entry has no vault"))?;
-    cmount::checked_id(&id)?;
+    crymomount::checked_id(&id)?;
     let vault = open_vault(&entry.vault, Some(home.state(&id)), entry.not_synced, &password);
     password.zeroize();
     let mut vault = vault?.0;
@@ -479,7 +481,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
         Stage::Migrating if entry.empty => {
             if nonempty(&target)? {
                 return Err(Fail::Bad(
-                    "files appeared in the directory during protect; run cmount unprotect to abandon, then protect again",
+                    "files appeared in the directory during protect; run crymomount unprotect to abandon, then protect again",
                 ));
             }
             entry.stage = Stage::Protected;
@@ -596,7 +598,7 @@ fn check_mount(
     // For `make verify-mount`: behave as if the check had not finished (`stop`), or hang here
     // so the process can be killed with the mount up (`hang`). Both only make protect stop
     // short of deleting the backup.
-    match std::env::var("CMOUNT_TEST_AFTER_COMPARE").as_deref() {
+    match std::env::var("CRYMOMOUNT_TEST_AFTER_COMPARE").as_deref() {
         Ok("stop") => return Err(Fail::CheckIncomplete),
         Ok("hang") => loop {
             std::thread::sleep(std::time::Duration::from_secs(3600));
@@ -629,7 +631,9 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
     let _held = hold(&home, &target)?;
     let mut entry = Registry::get(&home, &target)?.ok_or(Fail::Bad("the directory is not protected"))?;
     if is_mount_point(&target)? {
-        return Err(Fail::Bad("unmount the directory first (cmount unmount <dir>, --force if its process is gone)"));
+        return Err(Fail::Bad(
+            "unmount the directory first (crymomount unmount <dir>, --force if its process is gone)",
+        ));
     }
     match entry.stage {
         Stage::Creating | Stage::KeyPending | Stage::Publishing | Stage::Migrating => {
@@ -660,10 +664,10 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
         Stage::Protected | Stage::Exporting | Stage::Swapped => {}
     }
     use std::os::unix::fs::MetadataExt;
-    let id = cmount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Mismatch)?)?.to_owned();
+    let id = crymomount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Mismatch)?)?.to_owned();
     let retired = entry.vault.with_file_name(format!(".crymo-retiring-{id}"));
     if let Some(receipt) = entry.retiring {
-        if cmount::export_digest(&target, None)? != receipt.export_digest {
+        if crymomount::export_digest(&target, None)? != receipt.export_digest {
             return Err(Fail::Mismatch);
         }
         let expected = receipt.source;
@@ -677,12 +681,12 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
                 return Err(Fail::Mismatch);
             }
             let verifier = cleanup_verifier(&retired, &lease, password)?;
-            cmount::discard_retired_vault(&home, &entry, &retired, verifier.as_ref())?;
+            crymomount::discard_retired_vault(&home, &entry, &retired, verifier.as_ref())?;
             return finish_unprotect(&home, &target, None);
         }
         if metadata_if_present(&entry.vault)?.is_none() {
             let _state_lock = crymovault::lock_state(&home.state(&id))?;
-            cmount::discard_retired_vault(&home, &entry, &retired, None)?;
+            crymomount::discard_retired_vault(&home, &entry, &retired, None)?;
             return finish_unprotect(&home, &target, None);
         }
     }
@@ -711,7 +715,7 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
     let cleanup = pinned.is_some() && view.1.len() == 1 && view.1[0].this_device;
     let verifier = session.object_verifier();
     if cleanup {
-        cmount::validate_vault_for_discard(&entry, &entry.vault, &verifier)?;
+        crymomount::validate_vault_for_discard(&entry, &entry.vault, &verifier)?;
     }
 
     let heads = session.writer_heads();
@@ -730,19 +734,19 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
     if pinned != Some(identity) || entry.retiring.is_some_and(|old| old.source != identity) {
         return Err(Fail::Mismatch);
     }
-    entry.retiring = Some(cmount::Retirement { source: identity, export_digest });
+    entry.retiring = Some(crymomount::Retirement { source: identity, export_digest });
     Registry::set(&home, &target, &entry)?;
     rename_new(&entry.vault, &retired)?;
     sync_parent(&retired)?;
     #[cfg(debug_assertions)]
-    if std::env::var_os("CMOUNT_TEST_STOP_AT_RETIREMENT").is_some() {
+    if std::env::var_os("CRYMOMOUNT_TEST_STOP_AT_RETIREMENT").is_some() {
         return Err(Fail::Bad("stopped after vault rename for the test"));
     }
     let moved = std::fs::symlink_metadata(&retired)?;
     if (moved.dev(), moved.ino()) != identity {
         return Err(Fail::Mismatch);
     }
-    cmount::discard_retired_vault(&home, &entry, &retired, Some(&verifier))?;
+    crymomount::discard_retired_vault(&home, &entry, &retired, Some(&verifier))?;
     finish_unprotect(&home, &target, None)
 }
 
@@ -792,7 +796,7 @@ fn install_export(
     sync_parent(&destination)?;
     entry.stage = Stage::Swapped;
     Registry::set(home, target, entry)?;
-    if std::env::var_os("CMOUNT_TEST_STOP_AT_SWAPPED").is_some() {
+    if std::env::var_os("CRYMOMOUNT_TEST_STOP_AT_SWAPPED").is_some() {
         return Err(Fail::Bad("stopped at swapped for the test"));
     }
     if present {
@@ -856,12 +860,12 @@ fn mount(cli: &Cli, mountpoint: &Path) -> Result<(), Fail> {
         None => {
             let home = Home::from_env();
             let entry = Registry::get(&home, &mountpoint.canonicalize()?)?
-                .ok_or(Fail::Bad("the directory is not protected; run cmount protect, or pass --vault"))?;
+                .ok_or(Fail::Bad("the directory is not protected; run crymomount protect, or pass --vault"))?;
             if entry.stage.protecting() {
-                return Err(Fail::Bad("protect has not finished; run cmount protect again"));
+                return Err(Fail::Bad("protect has not finished; run crymomount protect again"));
             }
             if entry.stage.unprotecting() {
-                return Err(Fail::Bad("unprotect has not finished; run cmount unprotect again"));
+                return Err(Fail::Bad("unprotect has not finished; run crymomount unprotect again"));
             }
             let id = entry.vault_id.clone().ok_or(Fail::Bad("the registry entry has no vault"))?;
             if is_mount_point(mountpoint)? {
@@ -871,7 +875,7 @@ fn mount(cli: &Cli, mountpoint: &Path) -> Result<(), Fail> {
                 if !is_own_mount(mountpoint)? {
                     return Err(Fail::Bad("something else is mounted on the directory; unmount it first"));
                 }
-                // Its cmount process was killed: the dead mount answers nothing. Clear it.
+                // Its CrymoMount process was killed: the dead mount answers nothing. Clear it.
                 unmount(mountpoint);
             }
             guard(mountpoint)?;
@@ -890,7 +894,7 @@ fn mount(cli: &Cli, mountpoint: &Path) -> Result<(), Fail> {
     separate(&vault_dir, mountpoint)?;
     if nonempty(mountpoint)? {
         return Err(Fail::Bad(
-            "mount point is not empty; files already there are not copied into the vault. Use an empty directory, or cmount protect",
+            "mount point is not empty; files already there are not copied into the vault. Use an empty directory, or crymomount protect",
         ));
     }
     serve(Session::new(vault, cache)?, mountpoint)
@@ -921,7 +925,7 @@ fn migrate(cli: &Cli, source: &Path, work: &Path) -> Result<(), Fail> {
 fn serve(session: Session, mountpoint: &Path) -> Result<(), Fail> {
     THREADS_STARTED.store(true, Ordering::Relaxed);
     let target = mountpoint.to_path_buf();
-    let served = cmount::nfs::serve(session, mountpoint, &mut || {
+    let served = crymomount::nfs::serve(session, mountpoint, &mut || {
         event("mounted", &[("dir", V::S(&target.display().to_string()))]);
     });
     if served.is_ok() {
@@ -932,7 +936,7 @@ fn serve(session: Session, mountpoint: &Path) -> Result<(), Fail> {
 
 fn unmount(target: &Path) {
     let quiet = |args: &[&str]| {
-        std::process::Command::new(cmount::tool("umount"))
+        std::process::Command::new(crymomount::tool("umount"))
             .env_remove("CMV_PASSWORD")
             .args(args)
             .arg(target)
@@ -980,7 +984,7 @@ fn open_store(store: Arc<dyn ObjectStore>, state: Option<PathBuf>, password: &st
         ..VaultConfig::default()
     };
     let (file, mut state) = FileState::open(&state_path)?;
-    state.set_label("cmount");
+    state.set_label("crymomount");
     let vault =
         Vault::unlock(store, Arc::new(SystemClock), &Secret::Password(password), config, file, state, Access::Write)?;
     Ok((vault, state_path))
@@ -997,7 +1001,7 @@ fn confirm_recovery(key: &RecoveryKey, out: Option<&Path>) -> Result<(), Fail> {
             return Ok(());
         }
         return Err(Fail::Bad(
-            "the recovery key was not confirmed; run cmount protect again to start over with a new vault",
+            "the recovery key was not confirmed; run crymomount protect again to start over with a new vault",
         ));
     }
     if let Some(out) = out {
@@ -1027,7 +1031,7 @@ fn confirm_recovery(key: &RecoveryKey, out: Option<&Path>) -> Result<(), Fail> {
         }
         println!("That does not match.");
     }
-    Err(Fail::Bad("the recovery key was not confirmed; run cmount protect again to start over with a new vault"))
+    Err(Fail::Bad("the recovery key was not confirmed; run crymomount protect again to start over with a new vault"))
 }
 
 fn check_open(target: &Path) -> Result<(), Fail> {
@@ -1074,11 +1078,13 @@ fn new_password() -> Result<Zeroizing<String>, Fail> {
 fn previous_password() -> Result<Zeroizing<String>, Fail> {
     if PASSWORD_STDIN.load(Ordering::Relaxed) || std::env::var_os("CMV_PASSWORD").is_some() {
         return Err(Fail::Bad(
-            "the vault of the previous protect attempt uses a different password; run cmount unprotect with that password to discard it, then protect again",
+            "the vault of the previous protect attempt uses a different password; run crymomount unprotect with that password to discard it, then protect again",
         ));
     }
     if !std::io::stdin().is_terminal() {
-        return Err(Fail::Bad("cannot read from the terminal; run cmount unprotect with the previous password first"));
+        return Err(Fail::Bad(
+            "cannot read from the terminal; run crymomount unprotect with the previous password first",
+        ));
     }
     say(
         "The vault of the previous protect attempt was made with a different password. It holds no files and will be deleted.",

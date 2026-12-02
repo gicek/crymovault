@@ -14,7 +14,7 @@ fn stat_reports_english_fields_without_printing_user_names() {
     .publish(Arc::new(ManualClock::new(1234)), MemoryState::new(), DeviceState::new())
     .unwrap();
     vault.put_file(Id::ROOT, "私人文件", 3, &b"abc"[..]).unwrap();
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cmv"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_cmvlt"))
         .args([
             "--vault",
             root.to_str().unwrap(),

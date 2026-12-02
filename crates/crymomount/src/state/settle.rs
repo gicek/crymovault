@@ -340,7 +340,7 @@ fn vault_conflict_name(vault: &Vault, parent: Id, name: &str) -> Result<String, 
     }
 }
 
-const TEMPORARY_PREFIX: &str = ".cmount-";
+const TEMPORARY_PREFIX: &str = ".crymomount-";
 
 /// A name no program picks, for an entry on its way to a name that is not free yet.
 pub(super) fn temporary_name() -> String {

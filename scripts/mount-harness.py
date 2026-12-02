@@ -8,7 +8,7 @@ vault. Both refuse the home directory itself, any dot-directory directly under i
 `~/.cmv` or `~/.ssh`) and `~/Library`, so a mistyped path cannot touch real configuration or
 application data; the directory they are given is meant to be a temporary one.
 
-`scripts/check-mount.py` (`make verify-mount`) runs it against a cmount mount.
+`scripts/check-mount.py` (`make verify-mount`) runs it against a crymomount mount.
 `python3 scripts/mount-harness.py self-check` runs write and read against a plain temporary
 directory without mounting anything; it is not part of `make test`.
 """
@@ -436,7 +436,7 @@ def read_tree(root: Path, manifest: Path, *, report: bool = True) -> int:
 
 
 def self_check() -> None:
-    with tempfile.TemporaryDirectory(prefix="cmv-mount-harness-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="cmvlt-mount-harness-") as temporary:
         root = Path(temporary)
         data = root / "data"
         manifest = root / "expected.json"

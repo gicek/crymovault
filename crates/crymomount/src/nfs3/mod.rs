@@ -148,7 +148,7 @@ impl Server {
     }
 
     fn dispatch(&self, record: &[u8]) -> Vec<u8> {
-        let debug = std::env::var_os("CMOUNT_NFS_DEBUG").is_some();
+        let debug = std::env::var_os("CRYMOMOUNT_NFS_DEBUG").is_some();
         let Ok(mut call) = rpc::parse_call(record) else {
             // Without an xid there is nothing to answer to; the client times out.
             if debug {
@@ -521,7 +521,7 @@ impl Handler<'_> {
             self.wcc(w, before, &path);
             return Ok(());
         }
-        if std::env::var_os("CMOUNT_NFS_DEBUG").is_some() {
+        if std::env::var_os("CRYMOMOUNT_NFS_DEBUG").is_some() {
             let a = &sattr.attrs;
             eprintln!(
                 "nfs: setattr {} size={:?} mode={:?} uid={:?} gid={:?} atime={:?} mtime={:?} guard={:?}",

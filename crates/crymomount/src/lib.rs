@@ -56,13 +56,13 @@ pub fn report_maintenance(result: Result<Option<crymovault::MaintenanceReport>, 
     match result {
         Ok(None) => {}
         Ok(Some(report)) if report.status == crymovault::MaintenanceStatus::NeedsConsent => eprintln!(
-            "cmount: maintenance waits: other devices write to this vault; reclaim with cmv activity and cmv reclaim --consent"
+            "crymomount: maintenance waits: other devices write to this vault; reclaim with cmvlt activity and cmvlt reclaim --consent"
         ),
         Ok(Some(report)) => eprintln!(
-            "cmount: maintenance {:?}: {} block(s) ({} bytes) compacted, {} object(s) ({} bytes) reclaimed",
+            "crymomount: maintenance {:?}: {} block(s) ({} bytes) compacted, {} object(s) ({} bytes) reclaimed",
             report.status, report.compacted_blocks, report.compacted_bytes, report.deleted, report.bytes
         ),
-        Err(error) => eprintln!("cmount: maintenance failed: {error}"),
+        Err(error) => eprintln!("crymomount: maintenance failed: {error}"),
     }
 }
 
@@ -103,7 +103,7 @@ pub enum Fail {
     Mismatch,
     /// The comparison after mounting did not run to the end (the mount was not ready in time,
     /// or reading failed). Nothing was decided: the backup stays, protect can be run again.
-    #[error("the mount check did not finish; run cmount protect again")]
+    #[error("the mount check did not finish; run crymomount protect again")]
     CheckIncomplete,
     /// A directory tree that should be gone could not be deleted whole: the tree's top (a
     /// backup, an export or a vault directory this program made), how many items are still
@@ -122,7 +122,7 @@ pub enum Fail {
     /// mount cache anchor): one of them was restored from a backup, or the cache is damaged.
     #[error(
         "the write cache does not match this device's record of it (restored from a backup, or damaged); \
-         if nothing written through the mount is missing from the vault, run cmount cache discard <dir>"
+         if nothing written through the mount is missing from the vault, run crymomount cache discard <dir>"
     )]
     CacheMismatch,
 }

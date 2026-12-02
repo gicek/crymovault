@@ -3,7 +3,8 @@
 ## Scope
 
 This policy covers the CrymoVault vault format and its implementation in this repository:
-the `crymovault` library, the `cmv` command-line tool and the `cmount` mount tool. It
+the `crymovault` library, the `cmvlt` command-line tool and the CrymoMount mount tool
+(`crymomount`). It
 covers anything that lets a party without the password or recovery key learn file names,
 structure or content, forge or roll back data undetected, or make a vault unrecoverable.
 

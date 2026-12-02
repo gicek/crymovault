@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/crymovault", "crates/cmv", "crates/cmount"]
+members = ["crates/crymovault", "crates/cmvlt", "crates/crymomount"]
 # `fuzz/` is a workspace of its own (cargo-fuzz needs a nightly toolchain).
 exclude = ["fuzz"]
 

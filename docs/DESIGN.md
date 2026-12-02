@@ -9,8 +9,8 @@ CrymoVault provides an encrypted vault format, a Rust implementation of it, and 
 | Component | Responsibility |
 |---|---|
 | `crymovault` (library) | Keys and format validation, authenticated reads, uploads and partial edits, multi-writer merging, maintenance and recovery, preview ranges and thumbnail storage, the storage adapter interface and its test wrappers |
-| `cmv` (CLI) | Creates, unlocks, reads, writes, checks and reclaims local vaults; recovers files from content blocks; runs benchmarks |
-| `cmount` (CrymoMount) | User-space NFSv3 mount on macOS with an encrypted write cache; imports an existing directory into a vault and exports it back |
+| `cmvlt` (CLI) | Creates, unlocks, reads, writes, checks and reclaims local vaults; recovers files from content blocks; runs benchmarks |
+| `crymomount` (CrymoMount) | User-space NFSv3 mount on macOS with an encrypted write cache; imports an existing directory into a vault and exports it back |
 
 The library is the product. An integrating application is responsible for:
 
@@ -190,7 +190,7 @@ Each bullet states a decision and the reason behind it.
 - Maintenance compacts first and then reclaims, and layout-only versions carry an explicit provenance: inferring provenance would resurrect deleted files.
 - Synchronised folders are not maintained automatically; only content this device retired is reclaimed, manually: objects arrive out of order, so scanning the block directory could delete a block that arrived before its commit.
 - Maintenance in a multi-writer vault requires the user to confirm after reviewing the activity record: multi-writer reclamation is the only step that can cause irreversible loss.
-- Maintenance is triggered by the core library according to accumulated work; `cmv` calls it after write commands and `cmount` when the tree is quiet and at unmount: both entry points behave the same way.
+- Maintenance is triggered by the core library according to accumulated work; `cmvlt` calls it after write commands and `crymomount` when the tree is quiet and at unmount: both entry points behave the same way.
 
 ### Previews and thumbnails
 
@@ -257,7 +257,7 @@ Design-level limitations:
 - Multi-writer reclamation requires user confirmation, and that confirmation cannot prove that other devices have no unuploaded offline changes. The activity record does not show superseded operations, and no history survives reclamation.
 - Synchronised folders are neither compacted nor reclaimed automatically, so scattered writes and deletes leave occupancy above the data volume. Only content this device retired can be reclaimed, manually.
 - Tombstones grow linearly with the number of deletions. A single writer can compact them; there is no multi-writer purge.
-- Every unlock runs Argon2id, and every `cmv` command unlocks the vault completely. There are no device slots; an integrating application should keep an unlocked session alive within its process.
+- Every unlock runs Argon2id, and every `cmvlt` command unlocks the vault completely. There are no device slots; an integrating application should keep an unlocked session alive within its process.
 - Header replacement has no cross-device compare-and-swap, so when two devices change the password concurrently only one new password takes effect. The root key is unchanged, no data is lost, and the recovery key keeps working.
 - A device opening the vault for the first time cannot detect a completely hidden unknown writer. Replay of writers it has already seen is detected by local anchors.
 - On a synchronised folder, a file written on its own occupies a block of its own and so reveals its size class (exact to 4 KiB below 64 KiB), and the block count approaches the count of such files. On immediately consistent storage, compaction merges them.
@@ -267,7 +267,7 @@ Design-level limitations:
 
 Implementation limitations:
 
-- `cmount migrate` and `cmount protect` import hard links path by path: the bytes match, but after one path is modified the others no longer follow. Hard links created inside the mount afterwards are stored as aliases of one entry.
+- `crymomount migrate` and `crymomount protect` import hard links path by path: the bytes match, but after one path is modified the others no longer follow. Hard links created inside the mount afterwards are stored as aliases of one entry.
 - Extended attributes are not preserved across the mount. Several concurrent copies into the mount on macOS can fail with an extended-attribute error even though the content is verified identical; the same behaviour occurs with the system NFS server, so after a failed copy each item should be checked individually rather than assumed correct from matching content.
 - There is no dedicated tool for migrating a vault into a new vault, which is the only remedy for a root key suspected to be compromised.
 
@@ -278,7 +278,7 @@ Three version numbers are managed independently:
 | Number | Where | Current value |
 |---|---|---|
 | Vault format | `FORMAT` in `crates/crymovault/src/header.rs`, stored in the vault header | 1 |
-| Mount cache snapshot | `SNAP_VERSION` in `crates/cmount/src/state/snapshot.rs`, stored in the write cache | 1 |
+| Mount cache snapshot | `SNAP_VERSION` in `crates/crymomount/src/state/snapshot.rs`, stored in the write cache | 1 |
 | Package version | `Cargo.toml` of each crate | see the crate manifests |
 
 An incompatible change to the format bumps the format number, and a vault written with another format number is refused. No migration between format numbers is provided: a vault in an older format is rebuilt by exporting its files and creating a new vault. The byte-level layout of the current format is in [FORMAT.md](FORMAT.md); the cache compatibility rules are in [MOUNT.md](MOUNT.md).

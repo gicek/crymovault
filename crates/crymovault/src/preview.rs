@@ -899,7 +899,7 @@ pub(crate) fn probe_reader(size: u64, mut read_at: impl FnMut(u64, u64) -> Resul
     Ok(probe.finish(size))
 }
 
-/// What the probe makes of a file, for `cmv probe` (docs/INTEGRATION.md): the
+/// What the probe makes of a file, for `cmvlt probe` (docs/INTEGRATION.md): the
 /// preview an upload would record, the thumbnails the file carries and whether the vault would
 /// keep them, and every range the probe read, in order (each depends on the one before).
 #[derive(Clone, Debug, PartialEq, Eq)]

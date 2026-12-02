@@ -31,7 +31,7 @@ jobs:
       - run: make ci
 
   linux:
-    name: Linux (library and cmv)
+    name: Linux (library and cmvlt)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7

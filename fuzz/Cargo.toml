@@ -15,7 +15,7 @@ libfuzzer-sys = "0.4"
 crymovault = { path = "../crates/crymovault" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cmount = { path = "../crates/cmount" }
+crymomount = { path = "../crates/crymomount" }
 
 [[bin]]
 name = "preview"

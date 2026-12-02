@@ -930,8 +930,8 @@ impl Session {
     }
 }
 
-/// `CMOUNT_TIMING` set: the commit steps print how long they took (stderr), read once.
+/// `CRYMOMOUNT_TIMING` set: the commit steps print how long they took (stderr), read once.
 pub(super) fn timing() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("CMOUNT_TIMING").is_some())
+    *ON.get_or_init(|| std::env::var_os("CRYMOMOUNT_TIMING").is_some())
 }

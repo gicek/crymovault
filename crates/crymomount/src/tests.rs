@@ -1953,7 +1953,7 @@ fn the_switched_mount_point_is_read_only_from_the_start() {
 }
 
 #[test]
-fn a_directory_is_held_by_one_cmount_at_a_time() {
+fn a_directory_is_held_by_one_crymomount_at_a_time() {
     let root = tempfile::tempdir().unwrap();
     let home = Home::new(root.path());
     let dir = root.path().join("data");
@@ -2916,7 +2916,7 @@ fn readlink_follows_a_hard_link_to_a_symlink() {
 #[test]
 fn a_rejected_cache_is_named_and_discarding_the_record_lets_the_mount_go_on() {
     // A device state restored from a backup is reported as a cache mismatch, not as the
-    // vault's generic rollback error; `cmount cache discard` resets the record.
+    // vault's generic rollback error; `crymomount cache discard` resets the record.
     let env = Env::new();
     let mut session = env.open();
     session.create("kept").unwrap();
@@ -3245,7 +3245,7 @@ fn names_that_differ_only_in_normalization_clash() {
 }
 
 #[test]
-fn only_the_shape_cmount_mounts_is_its_own() {
+fn only_the_shape_crymomount_mounts_is_its_own() {
     use super::nfs::is_own_source;
     assert!(is_own_source("localhost:/0123456789abcdef0123456789abcdef/h2"));
     assert!(is_own_source("localhost:/0123456789abcdef0123456789abcdef/vault"));
@@ -3323,7 +3323,7 @@ fn a_snapshot_of_another_version_is_refused() {
         let mut altered = snapshot.clone();
         altered[version] = other;
         fs::write(&path, &altered).unwrap();
-        assert!(matches!(env.try_open(), Err(Fail::Bad("write cache is from another version of cmount"))));
+        assert!(matches!(env.try_open(), Err(Fail::Bad("write cache is from another version of CrymoMount"))));
         assert_eq!(fs::read(&path).unwrap(), altered, "the cache is left as it is");
     }
     fs::write(&path, &snapshot).unwrap();

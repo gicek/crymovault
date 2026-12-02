@@ -52,7 +52,7 @@ fn still_mounted(mountpoint: &Path, source: &str) -> bool {
 
 /// Whether a mount table source is one [`serve`] mounts: `localhost:/<token>/<name>`, the
 /// token 32 lowercase hex digits and the name one component. The token itself is one-shot and
-/// not kept, so a mount left by a killed cmount is recognised by this shape.
+/// not kept, so a mount left by a killed CrymoMount is recognised by this shape.
 pub fn is_own_source(from: &str) -> bool {
     let Some(export) = from.strip_prefix("localhost:/") else {
         return false;
@@ -68,13 +68,13 @@ pub fn is_own_source(from: &str) -> bool {
 
 /// What `mount_nfs` is given (mount options in docs/MOUNT.md).
 pub fn mount_options(port: u16) -> String {
-    // CMOUNT_NFS_OPTIONS replaces the options after the port ones, for experiments.
-    let rest = std::env::var("CMOUNT_NFS_OPTIONS")
+    // CRYMOMOUNT_NFS_OPTIONS replaces the options after the port ones, for experiments.
+    let rest = std::env::var("CRYMOMOUNT_NFS_OPTIONS")
         .unwrap_or_else(|_| "locallocks,nfc,soft,intr,deadtimeout=60,actimeo=1,rsize=131072,wsize=131072".to_string());
     format!("vers=3,tcp,port={port},mountport={port},{rest}")
 }
 
-/// Serves `mountpoint` until it is unmounted (by the user, `cmount unmount`, or SIGTERM), then
+/// Serves `mountpoint` until it is unmounted (by the user, `crymomount unmount`, or SIGTERM), then
 /// commits the write cache. While it runs, the idle thread works through
 /// [`Session::IDLE_STEPS`] every [`IDLE_TICK_MS`].
 pub fn serve(session: Session, mountpoint: &Path, on_mounted: &mut dyn FnMut()) -> Result<(), Fail> {

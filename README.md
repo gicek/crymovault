@@ -12,8 +12,8 @@ changing a part of it, touches only the objects that part lives in. The storage 
 vault never sees names, structure or content, and several devices can write to the same
 vault without coordinating.
 
-This repository holds the Rust library `crymovault`, the command-line tool `cmv` and the
-macOS mount tool `cmount` (CrymoMount). The current vault format is format 1.
+This repository holds the Rust library `crymovault`, the command-line tool `cmvlt` and the
+macOS mount tool CrymoMount (`crymomount`). The current vault format is format 1.
 
 **Status.** There is no stable release yet and no external cryptographic audit has been
 performed. Keep independent backups of anything you put in a vault.
@@ -23,8 +23,12 @@ performed. Keep independent backups of anything you put in a vault.
 | Component | Crate | What it does |
 |---|---|---|
 | `crymovault` | `crates/crymovault` | The format and its implementation: keys and header, content blocks, the encrypted metadata index, multi-writer merging, uploads and partial edits, maintenance and reclamation, previews and thumbnails, recovery from blocks, storage and clock abstractions with test doubles |
-| `cmv` | `crates/cmv` | Command-line client: create, unlock, read, write, inspect, maintain and recover vaults on a local directory; built-in benchmarks |
-| `cmount` | `crates/cmount` | CrymoMount: serves a vault as a directory on macOS through a built-in NFSv3 server, with an encrypted local write cache, migration of existing directories and one-step protect / unprotect |
+| `cmvlt` | `crates/cmvlt` | Command-line client: create, unlock, read, write, inspect, maintain and recover vaults on a local directory; built-in benchmarks |
+| CrymoMount | `crates/crymomount` | Serves a vault as a directory on macOS through a built-in NFSv3 server, with an encrypted local write cache, migration of existing directories and one-step protect / unprotect |
+
+The library and CrymoMount are published on crates.io: add the library with
+`cargo add crymovault`, and install CrymoMount on macOS with `cargo install crymomount`.
+`cmvlt` is not published; build it from this repository with `make release-cmvlt`.
 
 ## Features
 
@@ -65,25 +69,25 @@ documented in [docs/DESIGN.md](docs/DESIGN.md#limits-and-scaling).
   `rust-toolchain.toml`.
 - `make`.
 - `cargo-deny`, for the full test gate (`cargo install cargo-deny`).
-- The library and `cmv` build and run on macOS and Linux. `cmount` is macOS only; it uses
+- The library and `cmvlt` build and run on macOS and Linux. `crymomount` is macOS only; it uses
   the system NFS client.
 - The macOS-only checks under `scripts/` need Python 3.
 
 ## Quick start
 
-Build `cmv` and try a vault in a temporary directory. When `create` asks for a password,
+Build `cmvlt` and try a vault in a temporary directory. When `create` asks for a password,
 choose one and store the recovery key it prints; it is shown only once.
 
 ```sh
-make release-cmv
-CMV="$PWD/target/release/cmv"
+make release-cmvlt
+CMVLT="$PWD/target/release/cmvlt"
 demo="$(mktemp -d)"
 mkdir "$demo/vault"
 printf 'hello\n' > "$demo/input.txt"
 
-"$CMV" -v "$demo/vault" --state "$demo/device.cbor" create
-"$CMV" -v "$demo/vault" --state "$demo/device.cbor" put "$demo/input.txt" /note.txt
-"$CMV" -v "$demo/vault" --state "$demo/device.cbor" get /note.txt "$demo/output.txt"
+"$CMVLT" -v "$demo/vault" --state "$demo/device.cbor" create
+"$CMVLT" -v "$demo/vault" --state "$demo/device.cbor" put "$demo/input.txt" /note.txt
+"$CMVLT" -v "$demo/vault" --state "$demo/device.cbor" get /note.txt "$demo/output.txt"
 cmp "$demo/input.txt" "$demo/output.txt"
 ```
 
@@ -92,9 +96,9 @@ state file in separate paths; without `--state`, the state file lives in `~/.cmv
 
 ## Command-line overview
 
-Every `cmv` command that opens a vault needs `-v <dir>` (`--vault`); there is no default
-directory. `bench` and `probe` do not open a vault. `cmv <command> --help` lists the
-arguments of each command, and `cmv --help` ends with the exit-code table below.
+Every `cmvlt` command that opens a vault needs `-v <dir>` (`--vault`); there is no default
+directory. `bench` and `probe` do not open a vault. `cmvlt <command> --help` lists the
+arguments of each command, and `cmvlt --help` ends with the exit-code table below.
 
 | Purpose | Commands |
 |---|---|
@@ -103,7 +107,7 @@ arguments of each command, and `cmv --help` ends with the exit-code table below.
 | Devices and space | `members`, `retire`, `activity`, `reclaim`, `deletions [compact]` |
 | Keys and recovery | `passwd`, `recover`, `--recovery` (unlock with the recovery key) |
 | Benchmarks | `bench crypto`, `bench kdf`, `bench list`, `bench seek` |
-| Mount on macOS | `make release-cmount`, then `target/release/cmount --help` |
+| Mount on macOS | `crymomount --help` (installed with `cargo install crymomount`, or built with `make release-crymomount`) |
 
 Global options: `-v`/`--vault <DIR>`, `--state <FILE>` (device state; metadata pages are
 cached beside it), `--recovery`, `--not-synced`. The environment variables `CMV_PASSWORD`,
@@ -130,17 +134,17 @@ Exit codes:
 | 1 | Failure; the message on stderr says what |
 | 2 | Invalid command arguments |
 | 3 | Wrong password or recovery key, or data that failed authentication |
-| 4 | This device's state file is in use by another `cmv` or `cmount` |
+| 4 | This device's state file is in use by another `cmvlt` or `crymomount` |
 | 5 | The vault uses a format this version does not open |
 | 6 | The vault changed under the command; run it again |
 
-`cmount protect <dir>` creates a vault, moves the directory's files in, mounts the vault in
+`crymomount protect <dir>` creates a vault, moves the directory's files in, mounts the vault in
 place and then deletes the plaintext. Try it on a directory you can rebuild first. The
 import splits hard links into separate files, and extended attributes and Finder metadata
-are not kept; `protect` prints a note for each. `cmount unprotect`, `migrate`, `rollback`,
-`status`, `unmount` and `cache discard` are described in `cmount --help`; the conditions
+are not kept; `protect` prints a note for each. `crymomount unprotect`, `migrate`, `rollback`,
+`status`, `unmount` and `cache discard` are described in `crymomount --help`; the conditions
 for abandoning a migration, unprotecting and keeping an external vault are in the
-[mount contract](docs/MOUNT.md). `cmount` exits with 1 on any error.
+[mount contract](docs/MOUNT.md). `crymomount` exits with 1 on any error.
 
 ## API documentation
 

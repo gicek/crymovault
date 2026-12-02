@@ -1,4 +1,4 @@
-//! `cmv put` killed with SIGKILL at varying moments; the same device state then carries on,
+//! `cmvlt put` killed with SIGKILL at varying moments; the same device state then carries on,
 //! every finished file stays readable, and an upload the kill interrupted is listed as
 //! incomplete (docs/FORMAT.md, uploads).
 
@@ -13,8 +13,8 @@ use crymovault::{
 
 const PW: &str = "kill test password";
 
-fn cmv(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cmv"));
+fn cmvlt(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cmvlt"));
     command
         .arg("--vault")
         .arg(root.join("vault"))
@@ -28,8 +28,8 @@ fn cmv(root: &Path) -> Command {
 }
 
 fn run(root: &Path, args: &[&str]) {
-    let output = cmv(root).args(args).output().unwrap();
-    assert!(output.status.success(), "cmv {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    let output = cmvlt(root).args(args).output().unwrap();
+    assert!(output.status.success(), "cmvlt {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]
@@ -55,7 +55,7 @@ fn killed_uploads_leave_a_vault_the_same_device_keeps_writing_to() {
     let full = started.elapsed();
     let rounds = 12;
     for round in 0..rounds {
-        let mut child = cmv(root).args(["put", local.to_str().unwrap(), &format!("/big{round}")]).spawn().unwrap();
+        let mut child = cmvlt(root).args(["put", local.to_str().unwrap(), &format!("/big{round}")]).spawn().unwrap();
         std::thread::sleep(full.mul_f64(1.2 * round as f64 / (rounds - 1) as f64));
         let _ = child.kill(); // SIGKILL; the upload may also have finished already.
         child.wait().unwrap();

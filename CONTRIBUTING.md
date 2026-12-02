@@ -8,7 +8,7 @@ dependencies in a known state.
 
 Everything runs from the repository root through the `Makefile`; `make help` lists the
 targets. Target names are `<action>[-<crate>]`: without a suffix a target covers the whole
-workspace, and the suffixes `core` (the `crymovault` library), `cmv` and `cmount` select one
+workspace, and the suffixes `core` (the `crymovault` library), `cmvlt` and `crymomount` select one
 crate. The toolchain comes from `rust-toolchain.toml` through `rustup`. The full gate also
 needs `cargo-deny` (`cargo install cargo-deny`); the macOS-only verification scripts need
 Python 3.
@@ -16,25 +16,25 @@ Python 3.
 | Target | What it does |
 |---|---|
 | `make build` | Build the workspace (debug) |
-| `make release`, `make release-cmv`, `make release-cmount` | Release binaries in `target/release/` |
+| `make release`, `make release-cmvlt`, `make release-crymomount` | Release binaries in `target/release/` |
 | `make fmt`, `make fmt-check` | Format the sources; check formatting |
-| `make lint` | Format check, then clippy and rustdoc with warnings denied for every crate (`lint-core`, `lint-cmv`, `lint-cmount` for one) |
+| `make lint` | Format check, then clippy and rustdoc with warnings denied for every crate (`lint-core`, `lint-cmvlt`, `lint-crymomount` for one) |
 | `make doc`, `make doc-open` | Build the API documentation with warnings denied; `doc-open` opens it |
 | `make deny` | `cargo deny check`: advisories, bans, licenses, sources |
-| `make test` | The cargo tests of every crate (`test-core`, `test-cmv`, `test-cmount` for one) |
+| `make test` | The cargo tests of every crate (`test-core`, `test-cmvlt`, `test-crymomount` for one) |
 | `make test-core` | `crymovault` unit, integration and doc tests, all features |
 | `make ci` | The full gate: `lint`, `test`, `deny`; what CI runs on macOS |
-| `make ci-linux` | The Linux subset of the gate: library and `cmv` only |
-| `make verify-edit-formats` | Partial edits of real document formats through `cmv edit` (`scripts/check-edit-formats.py`; macOS only, uses `textutil` and QuickLook) |
+| `make ci-linux` | The Linux subset of the gate: library and `cmvlt` only |
+| `make verify-edit-formats` | Partial edits of real document formats through `cmvlt edit` (`scripts/check-edit-formats.py`; macOS only, uses `textutil` and QuickLook) |
 | `make verify-mount` | Migrate, mount, protect and unprotect end to end on a real mount (`scripts/check-mount.py` with `scripts/mount-harness.py`; macOS only, uses the system NFS client) |
 | `make bench-core` | Library benchmarks (`index`, `discovery`, `vault`, `native`; plain programs with `harness = false`) |
-| `make bench-cmv` | `cmv bench crypto`, `kdf`, `list`, `seek` (in memory) |
+| `make bench-cmvlt` | `cmvlt bench crypto`, `kdf`, `list`, `seek` (in memory) |
 | `make golden` | Write format-vector candidates to `target/golden/` for review |
 | `make fuzz FUZZ=<target>` | Run one cargo-fuzz target (needs a nightly toolchain and `cargo-fuzz`) |
 | `make clean` | Remove `target/` |
 
 Each crate tests on its own: `make test-core` is the loop while working on the library,
-`make test-cmount` needs macOS, and `make ci` is run before a change is proposed. Everything
+`make test-crymomount` needs macOS, and `make ci` is run before a change is proposed. Everything
 generated goes under `target/` (Cargo artifacts, format-vector candidates in `target/golden/`,
 script outputs); nothing there is committed.
 
@@ -47,7 +47,7 @@ Run the additional checks when your change touches their area:
 | Change | Run as well |
 |---|---|
 | Uploads, block manifests, partial edits | `make verify-edit-formats` |
-| Anything under `crates/cmount` | `make verify-mount` |
+| Anything under `crates/crymomount` | `make verify-mount` |
 | Preview probing | `make fuzz FUZZ=preview` for a while |
 | Thumbnail cleaning | `make fuzz FUZZ=thumbnail` |
 | Header parsing | `make fuzz FUZZ=header` |
@@ -62,8 +62,8 @@ Run the additional checks when your change touches their area:
 | `crates/crymovault/tests` | Cross-module behaviour tests |
 | `crates/crymovault/benches` | Library benchmarks: `index`, `discovery`, `vault`, and `native`, which compares file operations through the vault on a local directory with `std::fs` |
 | `crates/crymovault/golden` | Frozen format vectors and `SHA256SUMS` ([README](crates/crymovault/golden/README.md)) |
-| `crates/cmv` | The command-line tool and its tests |
-| `crates/cmount` | CrymoMount: NFSv3 server, write cache and state, migration, protect / unprotect |
+| `crates/cmvlt` | The command-line tool and its tests |
+| `crates/crymomount` | CrymoMount: NFSv3 server, write cache and state, migration, protect / unprotect |
 | `fuzz` | cargo-fuzz targets, a workspace of its own ([README](fuzz/README.md)) |
 | `scripts` | macOS-only verification scripts run by `make verify-edit-formats` and `make verify-mount` |
 | `docs` | [FORMAT](docs/FORMAT.md) (normative byte-level format and storage contract), [DESIGN](docs/DESIGN.md), [INTEGRATION](docs/INTEGRATION.md), [MOUNT](docs/MOUNT.md) |
@@ -72,8 +72,8 @@ Run the additional checks when your change touches their area:
 ## Tests
 
 - Add tests at the lowest effective layer: a unit test inside the module when the behaviour
-  is local, a test in `crates/crymovault/tests/` when it crosses modules, a `cmv` or
-  `cmount` test when it concerns the command-line behaviour.
+  is local, a test in `crates/crymovault/tests/` when it crosses modules, a `cmvlt` or
+  `crymomount` test when it concerns the command-line behaviour.
 - Tests use `MemStore` or a temporary directory only. They never read or write the user's
   home directory or `~/.cmv`, and they never touch real user data.
 - Every bug fix comes with the regression test that reproduces it.
