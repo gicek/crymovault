@@ -436,28 +436,38 @@ fn a_device_that_writes_on_a_view_older_than_a_reclaim_keeps_its_change() {
 
 #[test]
 fn a_pending_commit_whose_base_was_reclaimed_is_published_again_from_its_changes() {
-    let (_inner, store, state) = create();
-    let phone = MemoryState::new();
-    let mut vault = open(&store, &state);
-    put(&mut vault, "a", b"1");
-    // The phone writes while its connection drops after the blocks: the commit stays pending.
-    let flaky = Arc::new(FaultStore::with_fault(store.clone(), 6, Fault::Lost));
-    let flaky_store: Arc<dyn ObjectStore> = flaky.clone();
-    let mut phone_vault = open(&flaky_store, &phone);
-    assert!(phone_vault.put_file(Id::ROOT, "offline", 3, &b"off"[..]).is_err());
-    drop(phone_vault);
-    // Meanwhile the Mac changes things and reclaims.
-    put(&mut vault, "a", b"2");
-    vault.maintain(true).unwrap();
-    // The phone comes back.
-    let phone_vault = open(&store, &phone);
-    let names: BTreeSet<String> = phone_vault.list(Id::ROOT).unwrap().into_iter().map(|item| item.name).collect();
-    assert!(names.contains("a"));
-    for vault in [read_only(&store), open(&store, &state)] {
-        assert_eq!(read(&vault, "a"), b"2");
-        assert!(vault.is_complete(), "{:?}", vault.issues());
+    // The phone's connection drops at every point of its write in turn.
+    let mut whole = 0;
+    for allowed in 0.. {
+        let (_inner, store, state) = create();
+        let phone = MemoryState::new();
+        let mut vault = open(&store, &state);
+        put(&mut vault, "a", b"1");
+        let flaky: Arc<dyn ObjectStore> = Arc::new(FaultStore::with_fault(store.clone(), allowed, Fault::Lost));
+        let mut phone_vault = open(&flaky, &phone);
+        if phone_vault.put_file(Id::ROOT, "offline", 3, &b"off"[..]).is_ok() {
+            break;
+        }
+        drop(phone_vault);
+        // Meanwhile the Mac changes things and reclaims.
+        put(&mut vault, "a", b"2");
+        vault.maintain(true).unwrap();
+        // The phone comes back: what it saved is published again, and every device agrees.
+        let phone_vault = open(&store, &phone);
+        let status = phone_vault.save_status().unwrap();
+        assert!(!status.pending && status.drafts == 0, "fault after {allowed} writes: {status:?}");
+        let shown = contents(&phone_vault);
+        for vault in [read_only(&store), open(&store, &state)] {
+            assert_eq!(read(&vault, "a"), b"2", "fault after {allowed} writes");
+            assert!(vault.is_complete(), "fault after {allowed} writes: {:?}", vault.issues());
+            assert_eq!(contents(&vault), shown, "fault after {allowed} writes");
+        }
+        if shown.contains(&("/offline".to_string(), b"off".to_vec())) {
+            whole += 1;
+        }
     }
-    assert_eq!(contents(&read_only(&store)), contents(&phone_vault));
+    // Where the blocks were written and only the commit was lost, the file arrives whole.
+    assert!(whole > 0);
 }
 
 #[test]
