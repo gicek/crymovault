@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-10
+
 ### Added
 
 - `Vault::set_sweep_grace_ms` and `Vault::set_sweep_automatically` change the delayed-reclamation settings of an open vault.
@@ -67,7 +69,8 @@ All notable changes to this project are documented in this file. The format foll
   with an encrypted local write cache, migration of existing directories and one-step
   protect / unprotect.
 
-[Unreleased]: https://github.com/gicek/crymovault/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/gicek/crymovault/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/gicek/crymovault/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/gicek/crymovault/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/gicek/crymovault/compare/v0.1.1...v0.2.0
