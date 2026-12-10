@@ -236,6 +236,43 @@ fn automatic_sweeping_is_the_users_choice() {
 }
 
 #[test]
+fn the_clean_up_settings_change_in_an_open_vault() {
+    let (world, state) = World::new();
+    let mut vault = world.open(&state);
+    put(&mut vault, "a", &big(1));
+    vault.remove(vault.resolve("/a").unwrap()).unwrap();
+    for _ in 0..80 {
+        put(&mut vault, "b", b"again");
+    }
+    let blocks = world.blocks();
+    // Marked under the default seven days.
+    let first = vault.sweep(true).unwrap();
+    assert!(first.waiting > 0 && first.deleted == 0);
+    world.clock.advance(DAY);
+    assert_eq!(vault.sweep(true).unwrap().deleted, 0);
+    // A day is enough once the user picks it: the marks keep their first sighting.
+    vault.set_sweep_grace_ms(DAY);
+    let second = vault.sweep(true).unwrap();
+    assert_eq!(second.deleted, first.waiting);
+    assert!(world.blocks() < blocks);
+    // Automatic clean-up follows the switch too.
+    for _ in 0..80 {
+        put(&mut vault, "b", b"more");
+    }
+    assert!(vault.optimize_if_due().unwrap().is_none());
+    vault.set_sweep_automatically(true);
+    assert!(vault.optimize_if_due().unwrap().is_some());
+    for _ in 0..80 {
+        put(&mut vault, "b", b"again");
+    }
+    vault.set_sweep_automatically(false);
+    assert!(vault.optimize_if_due().unwrap().is_none());
+    vault.set_sweep_automatically(true);
+    assert!(vault.optimize_if_due().unwrap().is_some());
+    assert_eq!(tree(&vault).keys().collect::<Vec<_>>(), ["b"]);
+}
+
+#[test]
 fn a_device_on_complete_listings_waits_too_while_another_writes_through_a_sync_folder() {
     let (world, state) = World::new();
     // The Mac reaches the same objects through storage with complete listings.

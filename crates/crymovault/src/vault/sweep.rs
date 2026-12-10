@@ -105,6 +105,19 @@ impl Vault {
         !self.store.consistent_listing() || self.late_writers().any(|writer| Some(writer) != own)
     }
 
+    /// Changes [`VaultConfig::sweep_grace_ms`] for this session. The next delayed reclaim
+    /// uses it; objects already marked keep their first sighting, so a shorter period can
+    /// make them due at once. The one-day minimum while another device writes still applies.
+    pub fn set_sweep_grace_ms(&mut self, grace_ms: u64) {
+        self.config.sweep_grace_ms = grace_ms;
+    }
+
+    /// Changes [`VaultConfig::sweep_automatically`] for this session: whether
+    /// [`Vault::optimize_if_due`] runs where space is reclaimed with a delay.
+    pub fn set_sweep_automatically(&mut self, automatically: bool) {
+        self.config.sweep_automatically = automatically;
+    }
+
     /// The grace period in force: the configured one, and never less than
     /// [`MIN_SWEEP_GRACE_MS`] while another device writes to the vault.
     fn sweep_grace(&self) -> u64 {

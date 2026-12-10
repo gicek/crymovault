@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `Vault::set_sweep_grace_ms` and `Vault::set_sweep_automatically` change the delayed-reclamation settings of an open vault.
+
 ## [0.3.1] - 2026-12-10
 
 ### Fixed
