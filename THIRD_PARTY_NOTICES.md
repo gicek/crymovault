@@ -22,7 +22,7 @@ permissive licenses; there is no copyleft code in the product.
 | zeroize | 1.9.0 | Apache-2.0 OR MIT | Clearing keys and secrets from memory after use |
 | getrandom | 0.4.3 | MIT OR Apache-2.0 | System randomness for keys, nonces and IDs |
 | ciborium | 0.2.2 | Apache-2.0 | CBOR encoding of the header and metadata |
-| serde | 1.0.229 | MIT OR Apache-2.0 | Serialization framework used by ciborium |
+| serde | 1.0.230 | MIT OR Apache-2.0 | Serialization framework used by ciborium |
 | data-encoding | 2.11.1 | MIT | Base32 for object names and the recovery key |
 | unicode-normalization | 0.1.25 | MIT OR Apache-2.0 | NFC normalization of file names and passwords |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | Error types |
