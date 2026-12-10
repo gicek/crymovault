@@ -16,7 +16,7 @@ default-target = "aarch64-apple-darwin"
 targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 
 [dependencies]
-crymovault = { path = "../crymovault", version = "0.3.0" }
+crymovault = { path = "../crymovault", version = "0.3.1" }
 ciborium.workspace = true
 clap.workspace = true
 libc.workspace = true
