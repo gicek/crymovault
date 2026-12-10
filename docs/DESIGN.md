@@ -71,7 +71,7 @@ The adversary is the storage provider, a network intermediary, or someone who ob
 
 Each content block has a fresh random 128-bit ID and a 128-bit key salt. The block key is derived with HKDF from the content key, the salt and the block ID. The sub-block index and a last-block flag form the nonce; the block ID and the block header (including the salt) are authenticated as associated data. Partial edits write new blocks and publish a new segment layout; nothing is ever modified in place. Not reusing block IDs remains a writing discipline, but even if it were violated, distinct salts would keep two blocks from sharing a key and nonce.
 
-Blocks are padded to a Padmé rung between 4 KiB and 8 MiB in 4 KiB units: 224 valid lengths in total. Several small files are packed into one block; large files are read randomly by 64 KiB sub-blocks, each sealed separately. The cumulative number of reclaimed blocks is capped at 2²⁴; a synchronised folder cannot enforce that cap globally.
+Blocks are padded to a Padmé rung between 4 KiB and 8 MiB in 4 KiB units: 224 valid lengths in total. Several small files are packed into one block; large files are read randomly by 64 KiB sub-blocks, each sealed separately.
 
 Previews record the key byte ranges of media containers so that a reader can request those bytes ahead of time. Thumbnails hang off a content version and are packed into content blocks like any other content.
 
@@ -95,7 +95,7 @@ Several devices may write to one vault at the same time without any coordination
 | Two devices change the same file | Both versions are kept; the other one is listed as a conflict copy next to the file |
 | Two devices rename the same entry | The later stamp wins the name; nothing is lost |
 | One device deletes a directory another fills | The directory reappears with the new content |
-| One device reclaims while another publishes on an older view | The other device's commit is set aside and republished from its own record of the changes; no data is lost |
+| One device reclaims while another publishes on an older view | The device rebases unpublished changes. Content whose deletion evidence has expired may survive only as a local draft |
 
 Every effect above is handled by the merge rules and the protected set, which never depend on what the user declared. The only thing the user is asked is whether reclamation may run while other identities exist, because software cannot know that a device is gone for good.
 
@@ -116,17 +116,13 @@ An upload is registered first, then its blocks are written, and finally the refe
 
 ## Maintenance and recovery
 
-Whole-vault reclamation requires a storage listing that is immediate and complete. A vault with one active writer can be maintained automatically. With several active writers, the user must review the activity record and confirm; the confirmation token binds the commit sequence numbers observed for each writer, but it cannot prove that another device has no offline changes still waiting to be uploaded. A device that is gone for good, such as a replaced computer whose vault lives on an external drive, is retired by the user from the members list: its identity no longer takes part in the consent, so a vault with one remaining active writer is maintained automatically again. Retiring removes nothing and is undone by the software if the identity writes again. On a synchronised folder, only conditional manual reclamation of content that this device has itself retired is allowed.
+Immediate reclamation requires complete listings and no active writer whose latest commit used synced storage. With several active writers, confirmation binds the other writers’ observed sequence numbers. It cannot establish whether another device still holds offline changes.
 
-What reclamation a vault gets depends on the storage and on the active writers, not on anything else:
-
-| Storage | Listing | Whole-vault reclamation and compaction | Manual reclamation of content this device retired |
-|---|---|---|---|
-| Local directory, external drive, a network share mounted without a sync client | consistent (`LocalStore::with_consistent_listing`) | one active writer: automatic; several: with the user's confirmation | not needed |
-| Object store reached directly through the application's `ObjectStore` adapter | consistent | same as above | not needed |
-| Synchronised folder (a sync client fills the directory) | not consistent | never: a block may arrive before the commit that references it, so a directory scan cannot tell garbage from data in transit | one active writer: on the user's declaration; several: with the user's confirmation |
-
-Retiring the identities of devices that are gone moves a vault from the "several" column to the "one" column; it does not change the storage row.
+| Cleanup | When it runs |
+|---|---|
+| Immediate reclamation and compaction | Automatically for one active writer, or with confirmation from the activity report |
+| Delayed reclamation | On synced storage or while an active writer’s latest commit used it. Objects must outlast the grace period; compaction needs confirmation when several writers are active |
+| Manual reclamation of locally retired content | On request, after declaring this device the sole writer or confirming the other writers’ activity |
 
 Maintenance compacts before it reclaims. A version that only changes layout carries an explicit provenance so that an already deleted file cannot be resurrected by inference. Reclamation evidence comes from the storage: a missing object is not treated as a deletion, and versions are discarded only according to the planned deletion list.
 
@@ -158,7 +154,7 @@ Each bullet states a decision and the reason behind it.
 
 - Variable block length (4 KiB units, Padmé rungs, 8 MiB ceiling), filled primarily by uploads and secondarily by compaction: fixed 8 MiB blocks inflate a vault several-fold in the mount scenario.
 - Blocks produced by edits share the register, write, publish flow with uploads, and files with too many fragments are rewritten whole: otherwise reclamation would delete new blocks that are not yet committed.
-- The plan holds a cumulative block-deletion index bounded by the 2²⁴ cap: without it, an old session could re-reference a block deleted in an earlier generation.
+- Each plan lists the blocks its own generation deletes, and nothing older: a device that returns one generation later learns exactly which of its unpublished blocks are gone. A device further behind cannot know, so the versions it made and never published are kept on that device as drafts instead of entering the vault. A cumulative list would answer for every generation but grows for the life of the vault and caps the number of blocks a vault can ever write.
 - Control objects are read with a per-type bound before authentication: an attacker must not be able to inflate an object to consume resources before it is checked.
 
 ### Metadata and index
@@ -169,7 +165,10 @@ Each bullet states a decision and the reason behind it.
 - Entry IDs are prefixed with the writer's clock and entry values are capped at 1,024 bytes: random IDs would make a bulk add rewrite the whole index.
 - Entries cover the POSIX attributes a mount needs, each field timestamped with last-writer-wins; hard links are aliases: programs behind a mount depend on these semantics, and aliases do not touch content or reclamation.
 - Extended attributes are not preserved: macOS attaches provenance attributes to every new file, and sidecar files would double the entries and commits.
-- A single writer can compact tombstones to records that keep only the kind; multi-writer purging is deferred: names, paths and attributes are removed without any device coordination.
+- A single writer can compact tombstones to records that keep only the kind: names, paths and attributes are removed without any device coordination.
+- Deletion records are removed for good only by a reclamation whose plan carries the whole tidied view: a deletion record exists to stop an older view from bringing the entry back, so it may go only when no older view is ever merged again. The plan is the one object every device must read before it merges anything, and it is written atomically; a separate commit without the records could be merged with an older view before the plan appeared.
+- Moving to a new vault is an ordinary copy between two open vaults, not a storage-level operation: it needs no cooperation from the storage, leaves the old vault untouched until the user deletes it, and carries exactly what the user sees. It is the one way to shed history on storage where a plan cannot be made, and to change the root key.
+- A change another device never published to an entry that was deleted and purged meanwhile is dropped, and its content kept as a draft on that device: without the record nothing can order the change against the deletion, and bringing a deleted file back silently is the worse error.
 - The activity record is derived from entry timestamps rather than a separate log: a reliable log would need a second per-writer chain.
 
 ### Multi-writer protocol
@@ -188,7 +187,7 @@ Each bullet states a decision and the reason behind it.
 
 - Reclamation evidence comes from the storage and a missing object is not a deletion; versions are discarded only according to the planned deletion list.
 - Maintenance compacts first and then reclaims, and layout-only versions carry an explicit provenance: inferring provenance would resurrect deleted files.
-- Synchronised folders are not maintained automatically; only content this device retired is reclaimed, manually: objects arrive out of order, so scanning the block directory could delete a block that arrived before its commit.
+- Delayed reclamation protects active writers’ views and waits a grace period before deleting unreachable objects because sync clients may deliver a commit after its blocks. Automatic sweeping is opt-in because only the user knows the longest expected sync delay.
 - Maintenance in a multi-writer vault requires the user to confirm after reviewing the activity record: multi-writer reclamation is the only step that can cause irreversible loss.
 - Maintenance is triggered by the core library according to accumulated work; `cmvlt` calls it after write commands and `crymomount` when the tree is quiet and at unmount: both entry points behave the same way.
 
@@ -231,7 +230,7 @@ Fixed limits of the format and the implementation:
 |---|---|
 | File content | Any bytes; no type restriction. Previews and thumbnails are extras for the formats the probe recognises, and a file of any other format is stored the same way |
 | Entry kinds | Regular files, directories, symbolic links, hard links, FIFOs, sockets, block and character devices; special files carry no content |
-| File size | A 64-bit length; the content layout is recorded in chunks, so a file is bounded only by the vault's lifetime budget of 2²⁴ content blocks of at most 8 MiB each |
+| File size | File length is stored as an unsigned 64-bit byte count |
 | One read | At most 8 MiB per `read_at` call; a larger request is `RequestTooLarge` |
 | Names | At most 255 bytes after NFC normalisation; not empty, no `/`, no NUL, not `.` or `..` |
 | Symbolic link targets | At most 1,024 bytes |
@@ -255,8 +254,8 @@ Scaling behaviour:
 Design-level limitations:
 
 - Multi-writer reclamation requires user confirmation, and that confirmation cannot prove that other devices have no unuploaded offline changes. The activity record does not show superseded operations, and no history survives reclamation.
-- Synchronised folders are neither compacted nor reclaimed automatically, so scattered writes and deletes leave occupancy above the data volume. Only content this device retired can be reclaimed, manually.
-- Tombstones grow linearly with the number of deletions. A single writer can compact them; there is no multi-writer purge.
+- Delayed reclamation requires repeated runs. An active device can retain space until it publishes a newer view or is retired. If a commit arrives after the grace period, pages or content it needs may already be gone.
+- Deletion records accumulate until explicitly purged. Synced storage retains them until the visible data is copied into a new vault.
 - Every unlock runs Argon2id, and every `cmvlt` command unlocks the vault completely. There are no device slots; an integrating application should keep an unlocked session alive within its process.
 - Header replacement has no cross-device compare-and-swap, so when two devices change the password concurrently only one new password takes effect. The root key is unchanged, no data is lost, and the recovery key keeps working.
 - A device opening the vault for the first time cannot detect a completely hidden unknown writer. Replay of writers it has already seen is detected by local anchors.

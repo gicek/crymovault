@@ -40,7 +40,7 @@ const REJECTED_NAME: &str = "rejected";
 pub(crate) const ALIASES: Id = Id([0xFD; 16]);
 
 /// The four index roots of a commit, in commit order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Roots {
     pub entries: Option<IndexRoot>,
     pub children: Option<IndexRoot>,
@@ -82,6 +82,11 @@ pub(crate) struct Published {
     pub covers: BTreeMap<Id, Cover>,
     /// Every member the view knows, its own writer among them.
     pub members: BTreeMap<Id, Member>,
+    /// The maintenance generation the view was published under.
+    pub generation: u64,
+    /// A maintenance plan's origin, not a writer's commit: `writer` is [`Id::ROOT`], and every
+    /// member is covered.
+    pub origin: bool,
 }
 
 impl Published {
@@ -105,11 +110,35 @@ impl Published {
             members.insert(id, record.member);
         }
         settle_members(&mut members, &covers);
-        Ok(Self { writer, seq: body.seq, commit, roots, covers, members })
+        let generation = body.maintenance_generation;
+        Ok(Self { writer, seq: body.seq, commit, roots, covers, members, generation, origin: false })
+    }
+    /// The origin of generation `generation`'s plan: the three indexes of everything merged
+    /// when the plan was made, and a writers index that names every member with the commit of
+    /// it the origin holds.
+    pub fn origin(index: &Index<'_>, generation: u64, roots: Roots) -> Result<Self> {
+        for root in roots.to_vec().into_iter().flatten() {
+            index.validate_root(root, &Batch::new())?;
+        }
+        let mut covers = BTreeMap::new();
+        let mut members = BTreeMap::new();
+        for (key, value) in scan_all(index, roots.writers, &Batch::new(), &[], None)? {
+            let (id, record) = WriterRecord::decode(&key, &value)?;
+            covers.insert(id, record.cover);
+            members.insert(id, record.member);
+        }
+        settle_members(&mut members, &covers);
+        let commit = PageRef { id: Id::ROOT, digest: [0; 32] };
+        Ok(Self { writer: Id::ROOT, seq: 0, commit, roots, covers, members, generation, origin: true })
     }
     /// Whether this view includes `other` (the same writer at the same or a later commit, or
     /// a cover naming `other`'s commit).
     fn includes(&self, other: &Published) -> bool {
+        // Every commit of an origin's generation or later was made on a view that began
+        // with it.
+        if other.origin {
+            return !self.origin && self.generation >= other.generation;
+        }
         if other.writer == self.writer {
             return self.seq >= other.seq;
         }
@@ -139,6 +168,15 @@ pub(crate) struct View {
     /// Content versions these changes drop, registered for [`crate::Vault::reclaim_retired`]
     /// in the same state save as the change set.
     pub retiring: Vec<crate::retired::Note>,
+    /// `local` is a saved change set rebased onto this view: it replaces the saved one when
+    /// published, instead of being added to it.
+    pub rebased: bool,
+    /// The maintenance generation whose plan the view was read under. A commit names the
+    /// generation of the plan its view was built on, so a view from before the device's
+    /// latest plan is not published (refresh first).
+    pub generation: u64,
+    /// When discovery began for this view, including any edits built on it.
+    pub read_ms: u64,
 }
 
 /// This device's own changes since its last commit, kept apart from the pages they were made
@@ -155,6 +193,10 @@ pub(crate) struct ChangeSet {
     /// deleted in the view they are rebased onto (the user cancelled the upload elsewhere),
     /// they are left out.
     completions: BTreeMap<Id, Id>,
+    /// Entries these changes created. Any other record changes an entry that was in the view
+    /// already: when that entry's record has since been removed with its deletion
+    /// ([`rebase`]), the change is not applied.
+    created: BTreeSet<Id>,
 }
 
 impl ChangeSet {
@@ -168,6 +210,7 @@ impl ChangeSet {
             self.add(record);
         }
         self.completions.extend(later.completions.iter().map(|(a, b)| (*a, *b)));
+        self.created.extend(&later.created);
     }
     /// Marks the change of `record` as finishing the upload of `incomplete`.
     pub fn completes(&mut self, record: Id, incomplete: Id) {
@@ -181,6 +224,64 @@ impl ChangeSet {
             .flat_map(|content| content.segments.iter().chain(content.thumbnail.iter().flat_map(|t| &t.segments)))
             .map(|segment| segment.block.id)
             .collect()
+    }
+    /// Those of `versions` that were made here and hold bytes, each in a copy of its entry's
+    /// record with no other version: what a device keeps as drafts when it can no longer tell
+    /// whether their blocks are still in storage.
+    pub fn drafts(&self, versions: &HashSet<Id>) -> ChangeSet {
+        let mut out = ChangeSet::default();
+        for (id, record) in &self.records {
+            let made = |content: &Content| {
+                let version = meta::version_node(*id, content);
+                !content.segments.is_empty()
+                    && versions.contains(&version)
+                    && self.made.get(id).is_some_and(|made| made.contains(&version))
+            };
+            let contents: Vec<Content> = record.entry.contents.iter().filter(|c| made(c)).cloned().collect();
+            if contents.is_empty() {
+                continue;
+            }
+            let mut draft = Record { shown: None, upload: None, prior: None, ..record.clone() };
+            draft.entry.tombstone = None;
+            draft.entry.contents = contents;
+            out.made.insert(*id, draft.entry.contents.iter().map(|c| meta::version_node(*id, c)).collect());
+            out.records.insert(*id, draft);
+        }
+        out
+    }
+    /// Takes in the drafts of `other`: an entry's versions add up, one copy of each.
+    pub fn absorb_drafts(&mut self, other: &ChangeSet) {
+        for (id, record) in &other.records {
+            let made = self.made.entry(*id).or_default();
+            match self.records.get_mut(id) {
+                Some(known) => {
+                    for content in &record.entry.contents {
+                        if made.insert(meta::version_node(*id, content)) {
+                            known.entry.contents.push(content.clone());
+                        }
+                    }
+                }
+                None => {
+                    made.extend(record.entry.contents.iter().map(|c| meta::version_node(*id, c)));
+                    self.records.insert(*id, record.clone());
+                }
+            }
+        }
+    }
+    /// Every content version held with its layout: the entry's record, then the version.
+    pub fn versions(&self) -> impl Iterator<Item = (&Record, &Content)> {
+        self.records.values().flat_map(|record| record.entry.contents.iter().map(move |content| (record, content)))
+    }
+    /// Drops the versions named (by [`meta::version_node`]) and the records left without one.
+    pub fn forget_versions(&mut self, versions: &HashSet<Id>) {
+        for (id, record) in &mut self.records {
+            record.entry.contents.retain(|content| !versions.contains(&meta::version_node(*id, content)));
+            if let Some(made) = self.made.get_mut(id) {
+                made.retain(|version| !versions.contains(version));
+            }
+        }
+        self.records.retain(|_, record| !record.entry.contents.is_empty());
+        self.made.retain(|id, made| !made.is_empty() && self.records.contains_key(id));
     }
     /// Records the newest state of a changed entry, keeping the segments of versions made here
     /// earlier that it still holds.
@@ -235,6 +336,10 @@ impl ChangeSet {
             out.extend_from_slice(&record.0);
             out.extend_from_slice(&incomplete.0);
         }
+        out.extend_from_slice(&(self.created.len() as u32).to_be_bytes());
+        for id in &self.created {
+            out.extend_from_slice(&id.0);
+        }
         Ok(out)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -266,15 +371,24 @@ impl ChangeSet {
         for _ in 0..u32::from_be_bytes(input.array()?) {
             completions.insert(Id(input.array()?), Id(input.array()?));
         }
+        let mut created = BTreeSet::new();
+        for _ in 0..u32::from_be_bytes(input.array()?) {
+            let id = Id(input.array()?);
+            if !records.contains_key(&id) || !created.insert(id) {
+                return Err(Error::Corrupt("change set".into()));
+            }
+        }
         input.end()?;
-        Ok(Self { records, made, completions })
+        Ok(Self { records, made, completions, created })
     }
 }
 
 impl View {
     pub fn of(published: &Published) -> Self {
         let mut covers = published.covers.clone();
-        covers.insert(published.writer, Cover { seq: published.seq, commit: published.commit });
+        if !published.origin {
+            covers.insert(published.writer, Cover { seq: published.seq, commit: published.commit });
+        }
         Self {
             roots: published.roots,
             batch: Batch::new(),
@@ -282,6 +396,9 @@ impl View {
             members: published.members.clone(),
             local: ChangeSet::default(),
             retiring: Vec::new(),
+            rebased: false,
+            generation: 0,
+            read_ms: 0,
         }
     }
 }
@@ -550,8 +667,11 @@ pub(crate) fn apply(index: &Index<'_>, view: &mut View, changes: Vec<Change>) ->
 
 /// Applies this device's own changes (see [`apply`]) and records them in the view's change set.
 pub(crate) fn apply_local(index: &Index<'_>, view: &mut View, changes: Vec<Change>) -> Result<()> {
-    for (_, new) in &changes {
+    for (old, new) in &changes {
         view.local.add(new);
+        if old.is_none() {
+            view.local.created.insert(new.entry.id);
+        }
     }
     apply(index, view, changes)
 }
@@ -562,16 +682,39 @@ pub(crate) fn apply_local(index: &Index<'_>, view: &mut View, changes: Vec<Chang
 ///
 /// Storage is never asked whether a version's blocks still exist: a missing object is not a
 /// deletion. A version made here is left out only on evidence that
-/// maintenance reclaimed one of its blocks (`reclaimed`, from the latest plan's cumulative block
-/// deletion index): no view referenced the block then, so the version was never published, or its
-/// deletion was — the deletion came first. Likewise a completion whose upload this view shows
-/// cancelled (its incomplete entry deleted). Any other version made here is kept whatever
+/// maintenance reclaimed one of its blocks ([`Evidence::Reclaimed`], from the latest plan's
+/// block deletion index): no view referenced the block then, so the version was never published,
+/// or its deletion was — the deletion came first. Likewise a completion whose upload this view
+/// shows cancelled (its incomplete entry deleted). Any other version made here is kept whatever
 /// storage shows; one whose blocks are gone without evidence (damaged storage) is listed,
 /// fails to open, and can be deleted. A version the set holds without a complete layout
 /// came from another writer's view; if this view does not have it
 /// (that commit was rolled back or set aside by a maintenance plan), it is left out — its
 /// writer publishes it again — rather than failing the rebase.
-pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, reclaimed: &HashSet<Id>) -> Result<()> {
+///
+/// Changes more than one generation behind the latest plan have no evidence left
+/// ([`Evidence::Lost`]): no version made here that refers to blocks is published, and neither
+/// is a thumbnail set here. The versions left out for that reason alone are returned; the
+/// caller keeps them as drafts.
+///
+/// `purged`: deletion records were removed from the vault after the changes were made, so an
+/// entry the view does not hold was deleted, unless the changes created it. A change to such
+/// an entry is not applied (the deletion stands), and an entry created here under a directory
+/// that is gone is not added (nothing would list it). The versions made here that go with
+/// them are returned with the others.
+pub(crate) fn rebase(
+    index: &Index<'_>,
+    view: &mut View,
+    changes: &ChangeSet,
+    evidence: Evidence<'_>,
+    purged: bool,
+) -> Result<HashSet<Id>> {
+    let mut held_back = HashSet::new();
+    let gone_entries = if purged { changes.gone(index, view)? } else { BTreeSet::new() };
+    let gone = |block: &Id| match evidence {
+        Evidence::Reclaimed(reclaimed) => reclaimed.contains(block),
+        Evidence::Lost => true,
+    };
     // Uploads cancelled elsewhere: their incomplete entry is deleted in the view as it was.
     let mut cancelled = BTreeSet::new();
     for incomplete in changes.completions.values() {
@@ -582,6 +725,17 @@ pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, re
     for record in changes.records.values() {
         let id = record.entry.id;
         if changes.completions.get(&id).is_some_and(|incomplete| cancelled.contains(incomplete)) {
+            continue;
+        }
+        if gone_entries.contains(&id) {
+            let made = changes.made.get(&id);
+            // Not those whose blocks are known to be reclaimed: nothing of them can be read.
+            let kept = |c: &&Content| {
+                !c.segments.is_empty()
+                    && made.is_some_and(|made| made.contains(&version_of(id, c)))
+                    && (matches!(evidence, Evidence::Lost) || !c.segments.iter().any(|s| gone(&s.block.id)))
+            };
+            held_back.extend(record.entry.contents.iter().filter(kept).map(|c| version_of(id, c)));
             continue;
         }
         let mine = match stored(index, view, id)? {
@@ -596,9 +750,13 @@ pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, re
         let made = |content: &Content| {
             record.entry.contents.iter().find(|c| version(c) == version(content)).filter(|c| {
                 changes.made.get(&id).is_some_and(|made| made.contains(&version(c)))
-                    && !c.segments.iter().any(|s| reclaimed.contains(&s.block.id))
+                    && !c.segments.iter().any(|s| gone(&s.block.id))
             })
         };
+        if let Evidence::Lost = evidence {
+            let unpublished = |c: &&Content| !c.segments.is_empty() && !before.iter().any(|b| version(b) == version(c));
+            held_back.extend(record.entry.contents.iter().filter(unpublished).map(version));
+        }
         // Kept: the versions this view has, and those made here whose blocks were not reclaimed.
         merged
             .entry
@@ -608,8 +766,10 @@ pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, re
         // whose block maintenance reclaimed was never published: it is left out (made again).
         for content in &mut merged.entry.contents {
             content.segments.clear();
-            if content.thumbnail.as_ref().is_some_and(|t| t.segments.iter().any(|s| reclaimed.contains(&s.block.id))) {
-                content.thumbnail = None;
+            if content.thumbnail.as_ref().is_some_and(|t| t.segments.iter().any(|s| gone(&s.block.id))) {
+                // Without evidence the view's own thumbnail of the version stays as it is.
+                let known = before.iter().find(|c| version(c) == version(content)).and_then(|c| c.thumbnail.clone());
+                content.thumbnail = known.filter(|_| matches!(evidence, Evidence::Lost));
             }
         }
         if merged.entry.kind == Kind::File
@@ -638,6 +798,10 @@ pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, re
             stage_layout(index, view, id, made(content).expect("kept versions are in the view or made here"))?;
         }
         apply_local(index, view, vec![(mine, merged)])?;
+        // Created by these changes, not by this rebase finding the entry missing.
+        if !changes.created.contains(&id) {
+            view.local.created.remove(&id);
+        }
         if let Some(incomplete) = changes.completions.get(&id) {
             view.local.completes(id, *incomplete);
         }
@@ -653,7 +817,81 @@ pub(crate) fn rebase(index: &Index<'_>, view: &mut View, changes: &ChangeSet, re
             }
         }
     }
-    Ok(())
+    Ok(held_back)
+}
+
+fn version_of(entry: Id, content: &Content) -> Id {
+    meta::version_node(entry, content)
+}
+
+impl ChangeSet {
+    /// The changed entries that are gone from `view`, for changes made before the vault's
+    /// deletion records were last removed: those the view does not hold that the changes did
+    /// not create, and those created here whose directory (or one above it) is such an entry.
+    /// A parent ID that never names an entry (the hidden parents of work in progress) counts
+    /// as there.
+    fn gone(&self, index: &Index<'_>, view: &View) -> Result<BTreeSet<Id>> {
+        let mut state: BTreeMap<Id, bool> = BTreeMap::new();
+        for id in self.records.keys() {
+            let mut chain = Vec::new();
+            let mut current = *id;
+            // Walks up through entries these changes created until one settles the answer.
+            let gone = loop {
+                if let Some(known) = state.get(&current) {
+                    break *known;
+                }
+                if current == Id::ROOT || reserved(current) {
+                    break false;
+                }
+                if stored(index, view, current)?.is_some() {
+                    break false;
+                }
+                let Some(record) = self.records.get(&current).filter(|_| self.created.contains(&current)) else {
+                    break true;
+                };
+                if chain.contains(&current) || chain.len() > 4096 {
+                    break true;
+                }
+                chain.push(current);
+                current = record.entry.place.parent;
+            };
+            for member in chain {
+                state.insert(member, gone);
+            }
+            state.entry(*id).or_insert(gone);
+        }
+        Ok(self.records.keys().copied().filter(|id| state.get(id) == Some(&true)).collect())
+    }
+}
+
+/// IDs that name no entry: the fixed parents of hidden work and of derived listings.
+fn reserved(id: Id) -> bool {
+    id.0[0] >= 0xFD && id.0.iter().all(|byte| *byte == id.0[0])
+}
+
+/// What a rebase knows of the blocks maintenance deleted since the changes were made.
+#[derive(Clone, Copy)]
+pub(crate) enum Evidence<'a> {
+    /// Exactly these blocks, of those the changes refer to, were reclaimed.
+    Reclaimed(&'a HashSet<Id>),
+    /// Nothing is known: any block may be gone.
+    Lost,
+}
+
+/// Takes a deleted entry that is shown nowhere out of the view: its record and the layouts of
+/// the versions it still held. Nothing lists it, so no listing changes.
+pub(crate) fn purge(index: &Index<'_>, view: &mut View, record: &Record) -> Result<()> {
+    if record.shown.is_some() || !record.entry.is_deleted() {
+        return Err(Error::Corrupt("purging an entry that is shown".into()));
+    }
+    for content in &record.entry.contents {
+        unstage_layout(index, view, record.entry.id, content)?;
+    }
+    let key = rejected_key(record.entry.id);
+    if index.get_staged(view.roots.children, &key, &view.batch)?.is_some() {
+        remove_key(index, &mut view.roots.children, &key, &mut view.batch)?;
+    }
+    remove_stored(index, view, record.entry.id, 0)
 }
 
 /// Removes the layout records of one content version.
@@ -805,8 +1043,8 @@ fn prefetch_merge(
 /// After every differing entry of `other` is merged: the view includes `other` and what it
 /// covers, and knows its members.
 pub(crate) fn join_writers(view: &mut View, other: &Published) {
-    let own = (other.writer, Cover { seq: other.seq, commit: other.commit });
-    for (writer, cover) in other.covers.iter().map(|(w, c)| (*w, *c)).chain([own]) {
+    let own = (!other.origin).then_some((other.writer, Cover { seq: other.seq, commit: other.commit }));
+    for (writer, cover) in other.covers.iter().map(|(w, c)| (*w, *c)).chain(own) {
         if view.covers.get(&writer).is_none_or(|known| known.seq < cover.seq) {
             view.covers.insert(writer, cover);
         }
@@ -1060,9 +1298,9 @@ mod tests {
         let (a, b, c) = (Id([1; 16]), Id([2; 16]), Id([3; 16]));
         let cover = |seq| Cover { seq, commit: PageRef { id: Id([9; 16]), digest: [9; 32] } };
         let mut members = BTreeMap::from([
-            (a, Member { label: "a".into(), retired_at: 5 }),
-            (b, Member { label: "b".into(), retired_at: 5 }),
-            (c, Member { label: "c".into(), retired_at: 5 }),
+            (a, Member { label: "a".into(), retired_at: 5, eventual_at: 0 }),
+            (b, Member { label: "b".into(), retired_at: 5, eventual_at: 0 }),
+            (c, Member { label: "c".into(), retired_at: 5, eventual_at: 0 }),
         ]);
         let covers = BTreeMap::from([(a, cover(5)), (b, cover(6))]);
         settle_members(&mut members, &covers);

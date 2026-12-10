@@ -34,7 +34,7 @@ fn the_header_opens_with_its_password_and_recovery_key_and_reencodes_identically
 
 #[test]
 fn refused_headers_fail_before_any_key_is_derived() {
-    // A header of another format number (here 13) is refused by number, without migration.
+    // A header of another format number (here 2) is refused by number, without migration.
     let other = include_bytes!("../golden/invalid-header-other-format.bin");
     assert!(matches!(header::unlock(other, &Secret::Password(PASSWORD)), Err(Error::UnsupportedFormat(2))));
     // 512 MiB + 1 KiB of Argon2id memory: refused while parsing, the KDF never runs.

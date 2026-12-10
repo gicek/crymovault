@@ -186,7 +186,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
         out.push((name, context.seal_at(Id([id; 16]), [nonce; 24], 5, &head, true).unwrap().bytes));
     }
     out.push(("marker.bin", context.seal_maintenance_with([31; 24], "g/0000000000000001", &1u64.to_be_bytes())));
-    // Cumulative deletion evidence and the plan that authenticates its root, assembled by hand.
+    // One generation's deletion evidence and the plan that authenticates its root, assembled by hand.
     let mut history = 1u16.to_be_bytes().to_vec();
     history.extend_from_slice(&16u16.to_be_bytes());
     history.extend_from_slice(&[9; 16]);
@@ -206,6 +206,10 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     history.reference.encode(&mut plan);
     plan.push(0);
     plan.extend_from_slice(&1u64.to_be_bytes());
+    // No deletion records removed, no origin, no absorbed writers.
+    plan.extend_from_slice(&0u64.to_be_bytes());
+    plan.push(0);
+    plan.extend_from_slice(&0u32.to_be_bytes());
     out.push(("plan.bin", context.seal_maintenance_with([35; 24], "g/0000000000000001.plan", &plan)));
     // Index records (unsealed values).
     let entry = Entry {
@@ -266,7 +270,7 @@ fn fixtures() -> Vec<(&'static str, Vec<u8>)> {
     };
     let writer_record = WriterRecord {
         cover: Cover { seq: 42, commit: PageRef { id: Id([10; 16]), digest: [11; 32] } },
-        member: Member { label: "Golden Mac".into(), retired_at: 0 },
+        member: Member { label: "Golden Mac".into(), retired_at: 0, eventual_at: 0 },
     };
     let hard_link = Record {
         entry: Entry {

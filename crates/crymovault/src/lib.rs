@@ -136,6 +136,7 @@ mod io;
 mod maintenance;
 mod manifest;
 pub mod meta;
+pub mod migrate;
 mod object;
 pub mod preview;
 mod publish;
@@ -182,8 +183,8 @@ pub mod internal {
 }
 
 pub use vault::{
-    Access, Attrs, DeletionCompaction, Deletions, DeviceState, DirParent, EntryPlace, FileState, ListCursor, ListPage,
-    Listing, MaintenanceReport, MaintenanceStatus, MemberInfo, MemoryState, MountCacheAnchor, PreparedVault,
-    RetiredReclaim, RetiredReclaimReport, Revision, Splice, StateFile, Upload, UploadAttrs, UploadSession,
-    UploadTicket, Vault, VaultConfig,
+    Access, Attrs, DeletionCompaction, Deletions, DeviceState, DirParent, Draft, EntryPlace, FileState, ListCursor,
+    ListPage, Listing, MaintenanceReport, MaintenanceStatus, MemberInfo, MemoryState, MountCacheAnchor,
+    OptimizeOptions, OptimizeReport, PreparedVault, RetiredReclaim, RetiredReclaimReport, Revision, SaveStatus, Splice,
+    StateFile, SweepReport, Upload, UploadAttrs, UploadSession, UploadTicket, Vault, VaultConfig,
 };

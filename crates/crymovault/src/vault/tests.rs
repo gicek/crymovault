@@ -273,7 +273,8 @@ fn changes_saved_but_never_prepared_are_published_on_the_next_open() {
         Entry::new(id, Kind::Dir, Place { parent: Id::ROOT, name: "made".into(), stamp: vault.stamp().unwrap() }, 1);
     view::apply_local(&vault.index(), &mut view, vec![(None, Record::new(entry))]).unwrap();
     let seq = head(&vault) + 1;
-    let saved = SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), seq, &view.local).unwrap();
+    let saved =
+        SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), seq, vault.generation(), &view.local).unwrap();
     vault.save_device(|device| device.changes = Some(saved)).unwrap();
     // While saved, nothing of the change is in plaintext in the device state.
     let mut serialized = Vec::new();
@@ -309,7 +310,8 @@ fn a_device_state_with_saved_changes_reopens_from_its_file_and_publishes_them() 
     );
     view::apply_local(&vault.index(), &mut view, vec![(None, Record::new(entry))]).unwrap();
     let seq = head(&vault) + 1;
-    let saved = SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), seq, &view.local).unwrap();
+    let saved =
+        SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), seq, vault.generation(), &view.local).unwrap();
     assert_ne!(saved.sealed.len(), crate::object::PAGE_SIZE);
     vault.save_device(|device| device.changes = Some(saved)).unwrap();
     drop(vault);
@@ -349,11 +351,11 @@ fn change_sets_round_trip_and_rebasing_twice_publishes_nothing_more() {
     // Rebased onto the base it was made on, then onto the result again: the second time
     // nothing is new.
     let mut once = base.clone();
-    view::rebase(&vault.index(), &mut once, &decoded, &HashSet::new()).unwrap();
+    view::rebase(&vault.index(), &mut once, &decoded, view::Evidence::Reclaimed(&HashSet::new()), false).unwrap();
     assert!(!once.local.is_empty());
     let mut twice = once.clone();
     twice.local = view::ChangeSet::default();
-    view::rebase(&vault.index(), &mut twice, &decoded, &HashSet::new()).unwrap();
+    view::rebase(&vault.index(), &mut twice, &decoded, view::Evidence::Reclaimed(&HashSet::new()), false).unwrap();
     assert!(twice.local.is_empty(), "already there");
 }
 
@@ -487,7 +489,14 @@ fn audit_zero_length_saved_truncation_survives_reopen() {
     view::stage_layout(&vault.index(), &mut view, id, &zero).unwrap();
     next.entry.contents = vec![zero];
     view::apply_local(&vault.index(), &mut view, vec![(Some(old), next)]).unwrap();
-    let saved = SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), head(&vault) + 1, &view.local).unwrap();
+    let saved = SavedChanges::seal(
+        &vault.context,
+        vault.writer_id().unwrap(),
+        head(&vault) + 1,
+        vault.generation(),
+        &view.local,
+    )
+    .unwrap();
     vault.save_changes(saved, std::mem::take(&mut view.retiring)).unwrap();
     drop(vault);
     let vault = unlock(store, &state).unwrap();
@@ -549,7 +558,14 @@ fn an_empty_upload_completion_saved_before_prepare_reopens_as_a_readable_file() 
     finished.upload = None;
     view.local.completes(id, id);
     view::apply_local(&vault.index(), &mut view, vec![(Some(old), finished)]).unwrap();
-    let saved = SavedChanges::seal(&vault.context, vault.writer_id().unwrap(), head(&vault) + 1, &view.local).unwrap();
+    let saved = SavedChanges::seal(
+        &vault.context,
+        vault.writer_id().unwrap(),
+        head(&vault) + 1,
+        vault.generation(),
+        &view.local,
+    )
+    .unwrap();
     vault.save_changes(saved, vec![]).unwrap();
     drop(vault);
     let reopened = unlock(store, &state).unwrap();

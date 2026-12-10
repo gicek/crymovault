@@ -23,7 +23,7 @@ The application implements `ObjectStore` for its backend (a cloud folder, a WebD
 | `delete` | Succeeds when the object does not exist |
 | `present` | Existence without downloading the body; keep the default (`ReadOnly`) when the backend cannot answer that way |
 | `barrier` | Keep the default no-op on remote storage that is durable on return; a local adapter flushes here once per commit |
-| `consistent_listing` | Return `true` only for a direct service, or a local folder no sync client fills from other devices. A sync folder must return `false` (the default). This decides whether maintenance may reclaim anything |
+| `consistent_listing` | Return `true` only for a direct service, or a local folder no sync client fills from other devices. A sync folder must return `false` (the default). Immediate reclamation requires complete listings |
 
 - A missing object is `Error::NotFound(path)` with the **full path as requested**. Network failures, timeouts and authorization failures are `Error::Store`, never disguised as a missing object.
 - A write may fail after it happened ("written but reported as failed"); the library is designed for that. A write must never report success without having happened.
@@ -317,6 +317,7 @@ Compaction (rewriting sparse blocks and small solo blocks into full ones) and re
 | `activity(limit)` → `ActivityReport` | Every writer identity with the time of its latest change still in the vault, the `limit` most recent changes (with name and folder), and whether the view is complete. Call only when the user looks; it costs about as much as listing every folder |
 | `reclaim_consent()` → `ReclaimConsent` | The other writers the user sees at this moment, each at its newest commit. `to_token()` / `from_token()` carry it across a command line |
 | `maintain_with_consent(&consent)` | Reclaim after the user confirmed |
+| `purge_deletions(consent)` | A reclaim that also removes the records of deleted entries for good (`MaintenanceReport::purged`); `None` as consent when this device is the only writer. Offer it as part of an explicit clean-up, not on every idle moment |
 | `deletions()` / `compact_deletions()` | Metadata left by deleted entries; with a single writer, shrink the full records to the compact form |
 
 Handling `MaintenanceReport.status`:
@@ -325,11 +326,15 @@ Handling `MaintenanceReport.status`:
 |---|---|---|
 | `Reclaimed` / `Audited` | A round completed / only counted | Nothing |
 | `Reclaiming` | This call deleted its share (`VaultConfig::reclaim_batch_objects`) and more remains | Call again at the next idle moment |
-| `Unsupported` | Storage does not declare `consistent_listing` (a sync folder): nothing is reclaimed | Stop asking; offer manual reclaim for sync folders when needed |
+| `Unsupported` | Storage does not declare `consistent_listing` (a sync folder), or a device writes to the vault through such storage: no plan is made | Use `optimize` / `sweep` instead |
 | `Incomplete` | A writer could not be read completely: no plan is made | Retry later |
 | `NeedsConsent` | Other writer identities are in the view, so reclaiming is the user's decision; nothing was compacted or deleted | Show `activity`; once the user confirms the other devices are done, pass the `reclaim_consent()` taken at that moment to `maintain_with_consent`. If a writer has written since or a new one joined, the consent is void and the status is `NeedsConsent` again |
 
 - Readers (`Access::Read`) register no identity and count as no writer.
+- **Storage cleanup.** Call `optimize(&options)` for manual cleanup and `optimize_if_due()` when idle. Immediate reclamation returns `report.reclaim`; `options.purge` also removes deletion records. Delayed reclamation returns `report.sweep`; schedule another run at `next_due_ms`. Set `sweep_grace_ms` longer than the maximum sync delay. It defaults to seven days and is at least one day with other active writers. Automatic sweeping requires `sweep_automatically`.
+- **Save status.** `save_status()` reads local device state and reports what still waits on this device: `pending` or `unconfirmed` mean "not yet visible to other devices" (the next refresh publishes it; keep the app from discarding its state), `drafts` means the user has something to look at. Show "saved" only when `is_saved()`.
+- **Moving to a new vault.** `crymovault::migrate::migrate(&source, &mut target, &options, &mut progress)` copies what the source shows into a vault created beforehand; call it again after an interruption. Offer it when the user wants to shed history on storage without complete listings, or to change the root key.
+- **Drafts.** A device whose write was cut off and that returns after the vault was reclaimed more than once does not publish the content it made then; it keeps those versions as drafts. After unlocking or refreshing, check `drafts()`; when it is not empty, tell the user, let them save each one that still reads whole (`open_draft(id)`; put it back with an ordinary upload), then `discard_drafts(ids)`. A draft whose blocks were reclaimed fails to read with `StaleVersion`.
 - Sessions on other devices whose view was reclaimed get `StaleVersion` on their next read or write; they refresh and retry.
 - **Manual reclaim on sync folders.** Offer it only when the user asks. With `VaultConfig::register_retired` on, the content versions this device deletes, replaces or edits away are registered. `reclaim_retired(RetiredReclaim::Audit)` counts; `reclaim_retired(RetiredReclaim::DeleteAsOnlyWriter)` deletes, the variant name being the caller's declaration that only this device writes and every other device has finished syncing; with other writers use `reclaim_retired_with_consent(&consent)`. `retired_report()` counts the registrations without touching storage. Deleted blocks can no longer be recovered from blocks.
 

@@ -152,6 +152,24 @@ impl Context {
         Ok(Zeroizing::new(crypto::xc20p_open(&self.local, nonce, ciphertext, &self.local_aad(writer, seq))?))
     }
 
+    fn drafts_aad(&self) -> Vec<u8> {
+        [&b"cmv/drafts"[..], &self.vault.0].concat()
+    }
+
+    /// Encrypts the drafts record (`nonce(24) | ciphertext`): content versions this device made
+    /// and could not publish. Bound to the vault only, like the retired-content record.
+    pub(crate) fn seal_drafts(&self, plaintext: &[u8]) -> Vec<u8> {
+        let nonce: [u8; 24] = crypto::random_array();
+        let mut out = nonce.to_vec();
+        out.extend_from_slice(&crypto::xc20p_seal(&self.local, &nonce, plaintext, &self.drafts_aad()));
+        out
+    }
+
+    pub(crate) fn open_drafts(&self, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let (nonce, ciphertext) = sealed.split_first_chunk::<24>().ok_or(Error::Unauthentic)?;
+        Ok(Zeroizing::new(crypto::xc20p_open(&self.local, nonce, ciphertext, &self.drafts_aad())?))
+    }
+
     fn retired_aad(&self) -> Vec<u8> {
         [&b"cmv/retired"[..], &self.vault.0].concat()
     }

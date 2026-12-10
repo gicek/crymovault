@@ -185,7 +185,7 @@ This table is the single source for the idle constants:
 
 Maintenance (compaction and reclaim; the rules are in [FORMAT.md](FORMAT.md)):
 
-- When storage is not immediately consistent (the vault was not opened with `--not-synced`) it reports `Unsupported`; when a writer is not completely readable, `Incomplete`; when the vault has other writers, `NeedsConsent`: the mount does not consent on the user's behalf and prints a hint on stderr to use `cmvlt activity` and `cmvlt reclaim --consent`. After any of these three, and after a failure, no new attempt is made for 60 s (`MAINTAIN_RETRY_MS`).
+- When storage is not immediately consistent (the vault was not opened with `--not-synced`), or another device writes to the vault through such storage, nothing runs: space is freed by `cmvlt optimize`. When a reclaim is asked for there, it reports `Unsupported`; when a writer is not completely readable, `Incomplete`; when the vault has other writers, `NeedsConsent`: the mount does not consent on the user's behalf and prints a hint on stderr to use `cmvlt activity` and `cmvlt reclaim --consent`. After any of these three, and after a failure, no new attempt is made for 60 s (`MAINTAIN_RETRY_MS`).
 - The result and a failure are each one line on stderr, counts only.
 - With `CRYMOMOUNT_TIMING` set, commits, snapshots, pushes, rewrites and maintenance print their durations to stderr.
 

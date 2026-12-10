@@ -246,11 +246,14 @@ fn with_another_device_writing_reclaiming_waits_for_consent_from_the_activity() 
     ok(root, &["put", &doc, "/"], &[]);
     // Another device, with its own state file.
     let other = |args: &[&str]| {
+        // It reaches the vault through complete listings too: a device writing through a
+        // synced folder would put off every reclaim.
         let out = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
             .arg("--vault")
             .arg(root.join("vault"))
             .arg("--state")
             .arg(root.join("other.cbor"))
+            .arg("--not-synced")
             .args(args)
             .env("CMV_PASSWORD", PW)
             .env("CMV_DEVICE_NAME", "Phone")
@@ -517,4 +520,85 @@ fn the_device_label_is_announced_when_a_device_is_new_to_the_vault() {
     let bad = cmvlt(root, &["retire", "not-an-id"], &[]);
     assert!(!bad.status.success());
     assert!(String::from_utf8(bad.stderr).unwrap().contains("invalid writer identity"));
+}
+
+#[test]
+fn optimize_reclaims_at_once_or_after_the_grace_period_and_drafts_are_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["create"], &[]);
+    let local = root.join("local");
+    std::fs::create_dir(&local).unwrap();
+    std::fs::write(local.join("doc"), vec![7u8; 200_000]).unwrap();
+    let doc = local.join("doc").display().to_string();
+    ok(root, &["put", &doc, "/"], &[]);
+    ok(root, &["rm", "/doc"], &[]);
+    let blocks = || walk(&root.join("vault").join("b")).len();
+    assert!(blocks() > 0);
+    // In a synced folder: marked now, deleted once the grace period is over.
+    let marked = ok(root, &["optimize"], &[]);
+    assert!(marked.contains("0 object(s) (0 bytes) deleted"), "{marked}");
+    assert!(marked.contains("run `cmvlt optimize` again"), "{marked}");
+    assert!(blocks() > 0);
+    let swept = ok(root, &["optimize", "--grace-days", "0"], &[]);
+    assert!(swept.starts_with("Reclaimed"), "{swept}");
+    assert_eq!(blocks(), 0, "{swept}");
+    // With complete listings: at once, and the deletion record goes too.
+    std::fs::write(local.join("doc"), vec![8u8; 200_000]).unwrap();
+    ok(root, &["--not-synced", "put", &doc, "/"], &[]);
+    ok(root, &["--not-synced", "rm", "/doc"], &[]);
+    let purged = ok(root, &["--not-synced", "optimize", "--purge"], &[]);
+    assert!(purged.starts_with("Reclaimed"), "{purged}");
+    assert!(purged.contains("deleted entries removed for good"), "{purged}");
+    assert_eq!(blocks(), 0);
+    assert!(ok(root, &["deletions"], &[]).starts_with("0 deleted entries"));
+    assert_eq!(ok(root, &["drafts"], &[]).trim(), "no drafts");
+    assert_eq!(ok(root, &["drafts", "discard"], &[]).trim(), "discarded 0 draft(s)");
+    assert!(failure(root, &["drafts", "get", "nonsense", "out"], &[]).contains("invalid draft ID"));
+}
+
+#[test]
+fn migrate_copies_what_the_vault_shows_into_another_vault() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    ok(root, &["create"], &[]);
+    let local = root.join("local");
+    std::fs::create_dir(&local).unwrap();
+    std::fs::write(local.join("doc"), b"kept").unwrap();
+    std::fs::write(local.join("old"), b"deleted").unwrap();
+    let (doc, old) = (local.join("doc").display().to_string(), local.join("old").display().to_string());
+    ok(root, &["mkdir", "/dir"], &[]);
+    ok(root, &["put", &doc, "/dir"], &[]);
+    ok(root, &["put", &old, "/"], &[]);
+    ok(root, &["rm", "/old"], &[]);
+    // The other vault, with its own state file and password.
+    let next = root.join("next");
+    let other = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cmvlt"))
+            .arg("--vault")
+            .arg(next.join("vault"))
+            .arg("--state")
+            .arg(next.join("state.cbor"))
+            .args(args)
+            .env("CMV_PASSWORD", "another password")
+            .env("CMV_NEW_PASSWORD", "another password")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    std::fs::create_dir(&next).unwrap();
+    other(&["create"]);
+    let (to, to_state) = (next.join("vault").display().to_string(), next.join("state.cbor").display().to_string());
+    let args = ["migrate", "--to", &to, "--to-state", &to_state, "--verify"];
+    let copied = ok(root, &args, &[("CMV_NEW_PASSWORD", "another password")]);
+    assert!(copied.starts_with("copied 1 file(s) (4 bytes), 1 folder(s)"), "{copied}");
+    assert!(copied.contains("1 verified"), "{copied}");
+    assert_eq!(other(&["get", "/dir/doc", "-"]), "kept");
+    assert!(other(&["deletions"]).starts_with("0 deleted entries"));
+    let again = ok(root, &args, &[("CMV_NEW_PASSWORD", "another password")]);
+    assert!(again.starts_with("copied 0 file(s)") && again.contains("2 already there"), "{again}");
+    let same = root.join("vault").display().to_string();
+    let refused = failure(root, &["migrate", "--to", &same], &[("CMV_NEW_PASSWORD", PW)]);
+    assert!(refused.contains("the other vault is this vault"), "{refused}");
 }

@@ -102,7 +102,7 @@ impl Vault {
             .map(|(writer, _)| *writer)
     }
 
-    fn other_writers(&self) -> u64 {
+    pub(super) fn other_writers(&self) -> u64 {
         self.active_others().count() as u64
     }
 
@@ -138,7 +138,46 @@ impl Vault {
     /// user ([`Vault::maintain_with_consent`]). Counting (`reclaim` false) and
     /// finishing a generation already published need no consent.
     pub fn maintain(&mut self, reclaim: bool) -> Result<MaintenanceReport> {
-        self.maintain_run(reclaim, None)
+        self.maintain_run(reclaim, false, None)
+    }
+
+    /// [`Vault::maintain`]`(true)`, and the deleted entries that are shown nowhere leave the
+    /// vault for good: their records (names, places, times, the deletion itself) are taken
+    /// out of the indexes, and the pages that held them are reclaimed in the same run.
+    /// [`MaintenanceReport::purged`] counts them. Pass the consent as for
+    /// [`Vault::maintain_with_consent`] when other devices write to the vault.
+    ///
+    /// The plan of such a generation carries the whole tidied view (its origin, see
+    /// docs/FORMAT.md): every device starts from it, and no view from before it is read
+    /// again. A device that changed an entry while it could not see the deletion keeps the
+    /// deletion: its change is not applied, and content it wrote for that entry is kept as a
+    /// draft ([`Vault::drafts`]).
+    ///
+    /// A run that only finished a generation another device had planned (or one this device
+    /// had started without removing records) goes on to a generation of its own, under the
+    /// same consent.
+    pub fn purge_deletions(&mut self, consent: Option<&ReclaimConsent>) -> Result<MaintenanceReport> {
+        let report = self.maintain_run(true, true, consent)?;
+        if report.status != MaintenanceStatus::Reclaimed || report.purged > 0 || self.purgeable()?.is_empty() {
+            return Ok(report);
+        }
+        self.maintain_run(true, true, consent)
+    }
+
+    /// The deleted entries whose records can leave the vault: shown nowhere (a deleted
+    /// directory that still has children is shown). A deleted upload is one of them: its
+    /// allocation keeps no block once it is deleted, and the plan that removes the record
+    /// reclaims what the upload wrote.
+    fn purgeable(&self) -> Result<Vec<Record>> {
+        let index = self.index();
+        let mut out = Vec::new();
+        for record in self.deleted_records(&index)? {
+            let empty = record.entry.kind != Kind::Dir || !view::has_children(&index, &self.view, record.entry.id)?;
+            if record.shown.is_none() && empty {
+                out.push(record);
+            }
+        }
+        Ok(out)
     }
 
     /// [`Vault::maintain`]`(true)` in a vault other devices write to, with the user's consent:
@@ -148,7 +187,7 @@ impl Vault {
     /// the same as without other writers; the consent is the user's judgement that the other
     /// devices are done (reclaiming in docs/DESIGN.md).
     pub fn maintain_with_consent(&mut self, consent: &ReclaimConsent) -> Result<MaintenanceReport> {
-        self.maintain_run(true, Some(consent))
+        self.maintain_run(true, false, Some(consent))
     }
 
     /// What the user consents to when reclaiming now: every writer identity other than this
@@ -158,8 +197,13 @@ impl Vault {
         ReclaimConsent::new(self.other_writer_heads())
     }
 
-    fn maintain_run(&mut self, reclaim: bool, consent: Option<&ReclaimConsent>) -> Result<MaintenanceReport> {
-        let (report, fresh) = self.maintain_inner(reclaim, consent)?;
+    fn maintain_run(
+        &mut self,
+        reclaim: bool,
+        purge: bool,
+        consent: Option<&ReclaimConsent>,
+    ) -> Result<MaintenanceReport> {
+        let (report, fresh) = self.maintain_inner(reclaim, purge, consent)?;
         if report.status == MaintenanceStatus::Reclaimed {
             self.prune_retired()?;
             // Only a run that planned from this device's view covers what it counted; one that
@@ -196,7 +240,7 @@ impl Vault {
     /// [`MaintenanceStatus::NeedsConsent`] report at no cost (no discovery, nothing changed),
     /// unless a generation already published is unfinished, which it finishes.
     pub fn maintain_if_due(&mut self) -> Result<Option<MaintenanceReport>> {
-        if !self.store.consistent_listing() {
+        if self.reclaims_with_delay() {
             return Ok(None);
         }
         let due = {
@@ -234,7 +278,12 @@ impl Vault {
     }
 
     /// The report, and whether this run planned a new generation from the current view.
-    fn maintain_inner(&mut self, reclaim: bool, consent: Option<&ReclaimConsent>) -> Result<(MaintenanceReport, bool)> {
+    fn maintain_inner(
+        &mut self,
+        reclaim: bool,
+        purge: bool,
+        consent: Option<&ReclaimConsent>,
+    ) -> Result<(MaintenanceReport, bool)> {
         if !self.store.consistent_listing() {
             return Ok((MaintenanceReport::status(MaintenanceStatus::Unsupported, self.generation()), false));
         }
@@ -245,9 +294,28 @@ impl Vault {
         if !self.is_complete() {
             return Ok((MaintenanceReport::status(MaintenanceStatus::Incomplete, known), false));
         }
+        // A member that writes through storage without complete listings may publish a commit
+        // that is seen late: no plan can speak for it. Space is reclaimed with a delay instead
+        // ([`Vault::sweep`]). A generation already planned is still finished.
+        let finishing = known > 0 && !maintenance::is_done(&self.context, self.store.as_ref(), known)?;
+        // This device itself, if it wrote that way before and reaches the vault through
+        // complete listings now, says so with a commit first.
+        let own = self.writer.as_ref().map(|slot| slot.state.writer());
+        if reclaim && !finishing && !self.reclaims_with_delay() && self.late_writers().any(|writer| Some(writer) == own)
+        {
+            let view = self.view.clone();
+            self.commit(view)?;
+            self.refresh()?;
+            if !self.is_complete() {
+                return Ok((MaintenanceReport::status(MaintenanceStatus::Incomplete, self.generation()), false));
+            }
+        }
+        if reclaim && self.reclaims_with_delay() && !finishing {
+            return Ok((MaintenanceReport::status(MaintenanceStatus::Unsupported, known), false));
+        }
         let anchors = self.device.lock().expect("device state").anchors.clone();
         if !reclaim {
-            let Some((_, deletions)) = self.compute_plan(&anchors)? else {
+            let Some((_, _, deletions)) = self.compute_plan(&anchors, None)? else {
                 return Ok((MaintenanceReport::status(MaintenanceStatus::Incomplete, known), false));
             };
             let mut report = MaintenanceReport::status(MaintenanceStatus::Audited, known);
@@ -282,16 +350,77 @@ impl Vault {
         let next = known + 1;
         maintenance::create_marker(&self.context, self.store.as_ref(), next)?;
         // The marker exists (this device's or another's): the first plan written is the plan.
+        let mut purged = 0;
         let plan = match maintenance::read_plan(&self.context, self.store.as_ref(), next)? {
             Some(plan) => plan,
             None => {
-                let Some((heads, deletions)) = self.compute_plan(&anchors)? else {
+                // Removing deletion records needs the view of everything published before
+                // the marker: a commit after it is not confirmed to its writer, who
+                // publishes its changes again on the plan's view. Read again now, and only
+                // used when that view is whole and still under the generation known.
+                let mut origin = None;
+                if purge {
+                    self.refresh()?;
+                    let settled = self.device.lock().expect("device state").changes.is_none();
+                    if self.is_complete() && settled && self.generation() == known {
+                        origin = self.purged_origin(next)?;
+                    }
+                }
+                let anchors = self.device.lock().expect("device state").anchors.clone();
+                let proposed = origin.as_ref().map(|(lineage, count)| (lineage.origin, *count));
+                let Some((heads, lineage, deletions)) =
+                    self.compute_plan(&anchors, origin.map(|(origin, _)| origin))?
+                else {
                     return Ok((MaintenanceReport::status(MaintenanceStatus::Incomplete, known), false));
                 };
-                maintenance::write_plan(&self.context, self.store.as_ref(), next, heads, &deletions)?
+                let (context, store) = (&self.context, self.store.as_ref());
+                let plan = maintenance::write_plan(context, store, next, heads, lineage, &deletions)?;
+                // This device's plan won: its origin is what was purged.
+                if let Some((roots, records)) = proposed
+                    && plan.lineage.origin == roots
+                {
+                    purged = records;
+                }
+                plan
             }
         };
-        Ok((self.execute(plan, compaction, true)?, true))
+        let mut report = self.execute(plan, compaction, true)?;
+        report.purged = purged;
+        Ok((report, true))
+    }
+
+    /// The current view without the deleted entries that are shown nowhere, sealed and
+    /// uploaded: the lineage of generation `generation`'s plan, and how many records it left
+    /// out. `None` when there is nothing to remove. The pages are ordinary candidates until a
+    /// plan names them, so a run that stops here leaves nothing behind for good.
+    fn purged_origin(&self, generation: u64) -> Result<Option<(maintenance::Lineage, u64)>> {
+        let index = self.index();
+        let doomed = self.purgeable()?;
+        if doomed.is_empty() {
+            return Ok(None);
+        }
+        let store = self.store.as_ref();
+        let mut view = self.view.clone();
+        let upload = |view: &mut View| -> Result<()> {
+            view.roots = view.roots.seal(&index, &mut view.batch)?;
+            for page in view.batch.pages() {
+                store.create_immutable(&page.reference.path(), &page.bytes)?;
+            }
+            view.batch = crate::object::Batch::new();
+            Ok(())
+        };
+        for record in &doomed {
+            view::purge(&index, &mut view, record)?;
+            if view.batch.drafts() >= crate::object::MAX_BATCH_PAGES / 2 {
+                upload(&mut view)?;
+            }
+        }
+        // Every member, this device's among them, with the commit of it the origin holds.
+        view.roots.writers = view::writers_root(&index, &mut view, Id::ROOT)?;
+        upload(&mut view)?;
+        let absorbed = view.covers.iter().map(|(writer, cover)| (*writer, cover.seq)).collect();
+        let lineage = maintenance::Lineage { purged: generation, origin: Some(view.roots), absorbed };
+        Ok(Some((lineage, doomed.len() as u64)))
     }
 
     /// What a plan made now keeps and deletes: candidates are listed first (after the marker,
@@ -299,7 +428,16 @@ impl Vault {
     /// writer this device has ever seen) and the writers the latest plan protects. `None` if
     /// any of them cannot be read completely: a writer storage does not show right now may
     /// hold data only its view names, and a plan made from a cold discovery would delete it.
-    pub(super) fn compute_plan(&self, anchors: &[Anchor]) -> Result<Option<(Vec<PlanHead>, maintenance::Unreached)>> {
+    ///
+    /// With `origin` (a view made after the marker, with its deletion records removed), the
+    /// plan keeps that view and no head: every commit before the generation is either in it
+    /// or set aside. Without, the plan keeps the views readers merge now, and carries on what
+    /// the latest plan says of the writers an origin took in.
+    pub(super) fn compute_plan(
+        &self,
+        anchors: &[Anchor],
+        origin: Option<maintenance::Lineage>,
+    ) -> Result<Option<(Vec<PlanHead>, maintenance::Lineage, maintenance::Unreached)>> {
         let store = self.store.as_ref();
         let candidates = maintenance::candidates(store)?;
         let found = discover(&self.context, store, anchors)?;
@@ -311,9 +449,10 @@ impl Vault {
         }
         let selected = maintenance::select(&self.context, store, &found.heads, plan.as_ref())?;
         let index = self.index();
-        let Ok(published) = maintenance::published(&index, &selected) else {
+        let Ok(published) = maintenance::published(&index, &selected, plan.as_ref()) else {
             return Ok(None);
         };
+        let maximal = view::maximal(&published);
         let mut reach = Reach::default();
         if let Some(plan) = &plan {
             reach.history(&index, plan)?;
@@ -321,17 +460,35 @@ impl Vault {
         for (head, commit) in found.heads.values() {
             reach.head(&index, head, commit)?;
         }
-        for view in &selected {
+        if let Some(lineage) = origin {
+            reach.view(&index, lineage.origin.expect("an origin's lineage"))?;
+            return Ok(Some((Vec::new(), lineage, maintenance::unreached(candidates, &reach))));
+        }
+        // An origin no commit has been made on yet is held by its plan alone: a plan without
+        // one cannot follow it. (The generation's own run publishes that commit before it
+        // deletes anything, so this is a run that stopped in between: finish it first.)
+        if maximal.iter().any(|&i| published[i].origin) {
+            return Ok(None);
+        }
+        let read: Vec<&maintenance::Selected> = selected.iter().filter(|view| !view.absorbed).collect();
+        for view in &read {
             reach.commit(&index, view.reference, &view.commit)?;
         }
-        for i in view::maximal(&published) {
+        for i in maximal {
             reach.view(&index, published[i].roots)?;
         }
-        let heads = selected
+        let heads: Vec<PlanHead> = read
             .iter()
             .map(|view| PlanHead { writer: view.writer, seq: view.commit.seq, commit: view.reference })
             .collect();
-        Ok(Some((heads, maintenance::unreached(candidates, &reach))))
+        let earlier = plan.map(|plan| plan.lineage).unwrap_or_default();
+        let absorbed = earlier
+            .absorbed
+            .into_iter()
+            .filter(|(writer, _)| !heads.iter().any(|head| head.writer == *writer))
+            .collect();
+        let lineage = maintenance::Lineage { purged: earlier.purged, origin: None, absorbed };
+        Ok(Some((heads, lineage, maintenance::unreached(candidates, &reach))))
     }
 
     /// Publishes a commit naming the plan's generation (readers learn of it from commits),
@@ -382,6 +539,7 @@ impl Vault {
             deleted,
             compacted_blocks: compaction.blocks,
             compacted_bytes: compaction.bytes,
+            purged: 0,
         })
     }
 
@@ -519,6 +677,12 @@ impl Vault {
         let name = record.entry.place.name.clone();
         let path = format!("{}/{name}", self.path_of(view, parent)?.trim_end_matches('/'));
         Ok(Some(CompactionJob { entry: entry_id, name, path, content: content.clone(), segments }))
+    }
+
+    /// [`Vault::compact`] for a delayed reclaim: the blocks moved and their live bytes.
+    pub(super) fn compact_now(&mut self) -> Result<(u64, u64)> {
+        let compaction = self.compact()?;
+        Ok((compaction.blocks, compaction.bytes))
     }
 
     /// Rewrites the live bytes of under-filled blocks into full ones:

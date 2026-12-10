@@ -47,6 +47,8 @@ impl Vault {
             None => Err(Error::ReadOnly),
             Some(slot) if slot.poisoned => Err(Error::StateRequired),
             Some(slot) if slot.state.has_pending() => self.refresh(),
+            // A view read long ago is read again first where space is reclaimed with a delay.
+            Some(_) if self.view_stale(self.view.read_ms) => self.refresh(),
             Some(_) => Ok(()),
         }
     }
@@ -118,29 +120,48 @@ impl Vault {
     fn publish_view(&mut self, mut view: View) -> Result<()> {
         let own = self.writer_id()?;
         let generation = self.generation();
+        // A commit names the generation its view was read under: a view older than the plan
+        // this device knows is refreshed first.
+        if view.generation != generation || self.view_stale(view.read_ms) {
+            return Err(Error::StaleVersion);
+        }
         let carries = !view.local.is_empty();
         let notes = std::mem::take(&mut view.retiring);
         if carries {
             let seq = self.writer.as_ref().and_then(|slot| slot.state.head()).map_or(0, |head| head.seq) + 1;
-            // Changes not confirmed yet ride along: one record of everything still uncertain.
-            let earlier = self.device.lock().expect("device state").changes.clone();
+            // Changes not confirmed yet ride along: one record of everything still uncertain,
+            // as old as its oldest part. A rebased change set already is the saved one, as it
+            // stands on the view of this generation: it replaces it.
+            let earlier = self.device.lock().expect("device state").changes.clone().filter(|_| !view.rebased);
+            let base = earlier.as_ref().map_or(generation, |earlier| earlier.generation.min(generation));
             let mut changes = match earlier {
                 Some(earlier) => earlier.open(&self.context)?,
                 None => view::ChangeSet::default(),
             };
             changes.absorb(&view.local);
-            let saved = SavedChanges::seal(&self.context, own, seq, &changes)?;
+            let saved = SavedChanges::seal(&self.context, own, seq, base, &changes)?;
             self.save_changes(saved, notes)?;
         }
         // An identity's first commit registers it, with this device's name.
         let label = self.device.lock().expect("device state").label.clone();
-        let annex = view.members.entry(own).or_insert_with(|| Member::new(&label)).to_annex();
+        let member = view.members.entry(own).or_insert_with(|| Member::new(&label));
+        // Other devices reclaim with a delay while this identity's newest commit is one made
+        // through storage without complete listings.
+        if !self.store.consistent_listing() {
+            member.eventual_at = self.writer.as_ref().and_then(|slot| slot.state.head()).map_or(0, |head| head.seq) + 1;
+        }
+        let annex = member.to_annex();
         let index = self.index();
         view.roots.writers = view::writers_root(&index, &mut view, own)?;
         let roots = view.roots.seal(&index, &mut view.batch)?;
         let batch = std::mem::take(&mut view.batch);
         let pages_written = batch.pages().count() as u64;
-        let observed_hlc = self.device.lock().expect("device state").hlc;
+        let observed_hlc = {
+            let mut device = self.device.lock().expect("device state");
+            // The journal saves this timestamp with the pending publication.
+            device.view_ms = view.read_ms;
+            device.hlc
+        };
         let head = self.with_publisher(|publisher| {
             let fields = CommitFields { maintenance_generation: generation, observed_hlc, annex };
             publisher.prepare_with(roots.to_vec(), fields, batch)?;
@@ -148,7 +169,14 @@ impl Vault {
         })?;
         let head = head.ok_or_else(|| Error::Corrupt("published commit".into()))?;
         view.covers.insert(own, entry::Cover { seq: head.seq, commit: head.commit });
-        self.view = View { roots, covers: view.covers, members: view.members, ..View::default() };
+        self.view = View {
+            roots,
+            covers: view.covers,
+            members: view.members,
+            generation,
+            read_ms: view.read_ms,
+            ..View::default()
+        };
         // The handshake with maintenance: a generation started after this commit's base may
         // not keep what it builds on. If one has, the changes stay saved and are published
         // again once its plan is known; otherwise they have landed.

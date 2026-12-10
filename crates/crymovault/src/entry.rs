@@ -777,6 +777,11 @@ pub struct Member {
     /// 0 for an active identity; otherwise the sequence number of its newest commit when it
     /// was retired. A commit of it with a larger number revives it.
     pub retired_at: u64,
+    /// The sequence number of the identity's newest commit made through storage whose
+    /// listings are not complete at once ([`crate::ObjectStore::consistent_listing`]); 0 when
+    /// it has made none. While that is its newest commit known, its next one may show up
+    /// late, so space is reclaimed with a delay ([`Member::writes_late`]).
+    pub eventual_at: u64,
 }
 
 impl Member {
@@ -785,16 +790,25 @@ impl Member {
         while !label.is_char_boundary(cut) {
             cut -= 1;
         }
-        Self { label: label[..cut].to_owned(), retired_at: 0 }
+        Self { label: label[..cut].to_owned(), retired_at: 0, eventual_at: 0 }
     }
     pub(crate) fn is_retired(&self) -> bool {
         self.retired_at != 0
+    }
+    /// Whether the identity's newest commit known (`covered_seq`) went through storage
+    /// without complete listings: an active member that still writes that way.
+    pub(crate) fn writes_late(&self, covered_seq: u64) -> bool {
+        !self.is_retired() && self.eventual_at != 0 && self.eventual_at >= covered_seq
     }
     /// The label is written once, by the identity's first commit; copies agree, and the larger
     /// one is kept should they not. The later retirement wins; whether it still stands is
     /// settled against the coverage set afterwards ([`Member::settle`]).
     pub(crate) fn join(&self, other: &Member) -> Member {
-        Member { label: self.label.clone().max(other.label.clone()), retired_at: self.retired_at.max(other.retired_at) }
+        Member {
+            label: self.label.clone().max(other.label.clone()),
+            retired_at: self.retired_at.max(other.retired_at),
+            eventual_at: self.eventual_at.max(other.eventual_at),
+        }
     }
     /// A retirement stands only while the identity has not written past it: a coverage at a
     /// larger sequence number revives the member.
@@ -807,6 +821,7 @@ impl Member {
         out.push(self.label.len() as u8);
         out.extend_from_slice(self.label.as_bytes());
         out.extend_from_slice(&self.retired_at.to_be_bytes());
+        out.extend_from_slice(&self.eventual_at.to_be_bytes());
     }
     /// The member record of `writer`.
     pub(crate) fn decode(writer: Id, input: &mut Input<'_>) -> Result<Self> {
@@ -816,12 +831,13 @@ impl Member {
         }
         let label = std::str::from_utf8(input.take(len)?).map_err(|_| corrupt())?.to_owned();
         let retired_at = input.u64()?;
-        Ok(Self { label, retired_at })
+        let eventual_at = input.u64()?;
+        Ok(Self { label, retired_at, eventual_at })
     }
     /// The committing writer's own record, as a commit's annex holds it: never retired.
     pub(crate) fn to_annex(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        Member { label: self.label.clone(), retired_at: 0 }.encode(&mut out);
+        Member { retired_at: 0, ..self.clone() }.encode(&mut out);
         out
     }
     pub(crate) fn from_annex(writer: Id, annex: &[u8]) -> Result<Self> {
@@ -1241,18 +1257,24 @@ mod tests {
     fn a_retired_member_round_trips_and_an_annex_is_never_retired() {
         let writer = Id([1; 16]);
         let cover = Cover { seq: 9, commit: crate::object::PageRef { id: Id([5; 16]), digest: [6; 32] } };
-        let retired = Member { label: "Old laptop".into(), retired_at: 9 };
+        let retired = Member { label: "Old laptop".into(), retired_at: 9, eventual_at: 4 };
         assert!(retired.is_retired() && !Member::new("x").is_retired());
         let record = WriterRecord { cover, member: retired.clone() };
         assert_eq!(WriterRecord::decode(&writer.0, &record.encode()).unwrap(), (writer, record));
         // The committer's own record carries no retirement, whatever the member holds.
-        assert_eq!(Member::from_annex(writer, &retired.to_annex()).unwrap(), Member::new("Old laptop"));
+        let annexed = Member::from_annex(writer, &retired.to_annex()).unwrap();
+        assert_eq!(annexed, Member { eventual_at: 4, ..Member::new("Old laptop") }, "the storage mark stays");
         let mut annex = Vec::new();
         retired.encode(&mut annex);
         assert!(matches!(Member::from_annex(writer, &annex), Err(Error::Corrupt(_))));
         // Joining keeps the later retirement; settling against the coverage decides.
-        let joined = Member { label: "a".into(), retired_at: 3 }.join(&Member { label: "a".into(), retired_at: 7 });
-        assert_eq!(joined.retired_at, 7);
+        let member = |retired_at, eventual_at| Member { label: "a".into(), retired_at, eventual_at };
+        let joined = member(3, 5).join(&member(7, 2));
+        assert_eq!((joined.retired_at, joined.eventual_at), (7, 5));
+        // A member writes late while its newest commit known is one made through such storage.
+        assert!(member(0, 5).writes_late(5) && member(0, 5).writes_late(4));
+        assert!(!member(0, 5).writes_late(6), "a later commit through complete listings clears it");
+        assert!(!member(0, 0).writes_late(1) && !member(9, 5).writes_late(5));
         let mut settled = joined.clone();
         settled.settle(7);
         assert_eq!(settled.retired_at, 7, "writing up to the retirement keeps it");

@@ -33,9 +33,8 @@ use crate::{Error, Id, ObjectStore, Result};
 const CHUNK: usize = 50_000;
 const MAX_CHUNKS: u32 = 1024;
 const MAX_CONTROL_OBJECTS: usize = 16_384;
-const MAX_RECLAIMED_BLOCKS: u64 = 1 << 24;
 const SEAL_OVERHEAD: usize = 24 + 16;
-const MAX_PLAN_BYTES: usize = 106 + publish::MAX_SLOTS * 72;
+const MAX_PLAN_BYTES: usize = 106 + 8 + 1 + 4 * 58 + 4 + publish::MAX_SLOTS * (72 + 24);
 
 fn control_limit(path: &str) -> usize {
     let plaintext = if path.ends_with(".plan") {
@@ -77,6 +76,22 @@ pub(crate) struct PlanHead {
     pub commit: PageRef,
 }
 
+/// What a plan says of the views older than its generation, besides the heads it keeps.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Lineage {
+    /// The newest generation whose plan removed deletion records, this one included; 0 when
+    /// none has. A change set made before it may name entries whose records are gone.
+    pub purged: u64,
+    /// The view every reader starts from under this plan, when the plan replaces the views
+    /// before it: the index roots of everything merged, with a writers index naming every
+    /// member. Commits of this generation and later are joined onto it; no earlier view is
+    /// read.
+    pub origin: Option<Roots>,
+    /// Writers whose commits up to this sequence number are in an origin (this plan's or an
+    /// earlier one's) and whose view is not read: ascending, none of them among the heads.
+    pub absorbed: Vec<(Id, u64)>,
+}
+
 /// A generation's plan: the heads it protects, and how many objects it deletes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Plan {
@@ -87,13 +102,22 @@ pub(crate) struct Plan {
     pub chunks: u32,
     pub objects: u64,
     pub bytes: u64,
-    /// Exact cumulative evidence: every block authorized for deletion, across all generations.
+    /// Exact evidence of this generation alone: every block this plan authorizes for deletion.
+    /// A device whose unpublished changes are one generation behind asks it whether a block
+    /// they refer to is gone; one further behind has no evidence left and keeps the versions
+    /// it made as drafts instead of publishing them (see `Vault::drafts`).
     pub reclaimed: Option<IndexRoot>,
+    #[serde(default)]
+    pub lineage: Lineage,
 }
 
 impl Plan {
     pub fn head(&self, writer: Id) -> Option<&PlanHead> {
         self.heads.iter().find(|head| head.writer == writer)
+    }
+    /// The sequence number up to which `writer`'s commits are in an origin, 0 when none is.
+    pub fn absorbed(&self, writer: Id) -> u64 {
+        self.lineage.absorbed.iter().find(|(id, _)| *id == writer).map_or(0, |(_, seq)| *seq)
     }
     fn encode(&self) -> Vec<u8> {
         let mut out = self.generation.to_be_bytes().to_vec();
@@ -110,6 +134,21 @@ impl Plan {
         out.push(u8::from(self.reclaimed.is_some()));
         if let Some(root) = self.reclaimed {
             root.encode(&mut out);
+        }
+        out.extend_from_slice(&self.lineage.purged.to_be_bytes());
+        out.push(u8::from(self.lineage.origin.is_some()));
+        if let Some(origin) = self.lineage.origin {
+            for root in origin.to_vec() {
+                out.push(u8::from(root.is_some()));
+                if let Some(root) = root {
+                    root.encode(&mut out);
+                }
+            }
+        }
+        out.extend_from_slice(&(self.lineage.absorbed.len() as u32).to_be_bytes());
+        for (writer, seq) in &self.lineage.absorbed {
+            out.extend_from_slice(&writer.0);
+            out.extend_from_slice(&seq.to_be_bytes());
         }
         out
     }
@@ -131,22 +170,51 @@ impl Plan {
             }
             heads.push(head);
         }
-        let plan = Self {
-            generation,
-            id,
-            heads,
-            chunks: u32::from_be_bytes(input.array()?),
-            objects: input.u64()?,
-            bytes: input.u64()?,
-            reclaimed: match input.u8()? {
-                0 => None,
-                1 => Some(IndexRoot::decode(&mut input)?),
-                _ => return Err(corrupt()),
-            },
+        let root = |input: &mut Input<'_>| match input.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(IndexRoot::decode(input)?)),
+            _ => Err(corrupt()),
         };
+        let chunks = u32::from_be_bytes(input.array()?);
+        let objects = input.u64()?;
+        let bytes = input.u64()?;
+        let reclaimed = root(&mut input)?;
+        let purged = input.u64()?;
+        let origin = match input.u8()? {
+            0 => None,
+            1 => Some(Roots {
+                entries: root(&mut input)?,
+                children: root(&mut input)?,
+                layout: root(&mut input)?,
+                writers: root(&mut input)?,
+            }),
+            _ => return Err(corrupt()),
+        };
+        let count = u32::from_be_bytes(input.array()?) as usize;
+        if count > publish::MAX_SLOTS {
+            return Err(Error::RequestTooLarge);
+        }
+        let mut absorbed: Vec<(Id, u64)> = Vec::new();
+        for _ in 0..count {
+            let (writer, seq) = (Id(input.array()?), input.u64()?);
+            if absorbed.last().is_some_and(|(last, _)| *last >= writer)
+                || seq == 0
+                || heads.iter().any(|head| head.writer == writer)
+            {
+                return Err(corrupt());
+            }
+            absorbed.push((writer, seq));
+        }
+        // An origin replaces every earlier view: its plan keeps no head, and it is where the
+        // deletion records it left out went.
+        if purged > generation || origin.is_some() && (purged != generation || !heads.is_empty()) {
+            return Err(corrupt());
+        }
+        let lineage = Lineage { purged, origin, absorbed };
+        let plan = Self { generation, id, heads, chunks, objects, bytes, reclaimed, lineage };
         if plan.chunks > MAX_CHUNKS
             || plan.objects.div_ceil(CHUNK as u64) != u64::from(plan.chunks)
-            || plan.reclaimed.is_some_and(|root| root.records > MAX_RECLAIMED_BLOCKS)
+            || plan.reclaimed.is_some_and(|root| root.records > plan.objects)
         {
             return Err(Error::RequestTooLarge);
         }
@@ -218,6 +286,9 @@ pub(crate) struct Selected {
     pub commit: Commit,
     /// The writer's newest head (not a plan's earlier one).
     pub newest: bool,
+    /// The head is in an origin the plan's lineage names: everything in it is in the views of
+    /// the plan's generation already, and it is not read.
+    pub absorbed: bool,
 }
 
 /// The views readers and maintenance use, given the latest plan. A commit made on a base
@@ -225,6 +296,11 @@ pub(crate) struct Selected {
 /// what the plan deleted: it is unsafe, and its writer publishes its changes again. In its
 /// place the writer's head recorded in the plan is used (or none, for a writer the plan does
 /// not know).
+///
+/// A plan with an origin keeps no head: readers start from the origin instead
+/// ([`origin`]). A head the origin took in is reported as absorbed and not read; so is one
+/// absorbed under an earlier plan of the lineage, whose content the views of this generation
+/// carry.
 pub(crate) fn select(
     context: &Context,
     store: &dyn ObjectStore,
@@ -236,13 +312,20 @@ pub(crate) fn select(
         let unsafe_head = plan.is_some_and(|plan| {
             commit.maintenance_generation < plan.generation && plan.head(*writer).is_none_or(|kept| head.seq > kept.seq)
         });
-        if !unsafe_head {
-            out.push(Selected { writer: *writer, reference: head.commit, commit: commit.clone(), newest: true });
+        let absorbed = unsafe_head && plan.is_some_and(|plan| head.seq <= plan.absorbed(*writer));
+        if !unsafe_head || absorbed {
+            out.push(Selected {
+                writer: *writer,
+                reference: head.commit,
+                commit: commit.clone(),
+                newest: true,
+                absorbed,
+            });
             continue;
         }
         if let Some(kept) = plan.and_then(|plan| plan.head(*writer)) {
             let commit = publish::read_commit_at(context, store, *writer, kept.seq, kept.commit)?;
-            out.push(Selected { writer: *writer, reference: kept.commit, commit, newest: false });
+            out.push(Selected { writer: *writer, reference: kept.commit, commit, newest: false, absorbed: false });
         }
     }
     Ok(out)
@@ -256,7 +339,7 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// Cumulative deletion evidence is live metadata, independently of writer views.
+    /// The latest plan's deletion evidence is live metadata until the next plan replaces it.
     pub fn history(&mut self, index: &Index<'_>, plan: &Plan) -> Result<()> {
         self.pages.extend(index.walk_map(plan.reclaimed, |_| Ok(()))?.0.iter().map(|page| page.id));
         Ok(())
@@ -415,7 +498,7 @@ impl Object {
         };
         (object.path() == path).then_some(object)
     }
-    fn path(self) -> String {
+    pub(crate) fn path(self) -> String {
         match self {
             Object::Page(id) => id.object_path("o"),
             Object::Block(id) => id.object_path("b"),
@@ -446,6 +529,10 @@ impl Unreached {
     pub fn bytes(&self) -> u64 {
         self.0.iter().map(|(_, size)| size).sum()
     }
+    /// The objects, each with its size as stored.
+    pub fn into_objects(self) -> Vec<(Object, u64)> {
+        self.0
+    }
 }
 
 /// The candidates `reach` does not keep.
@@ -468,30 +555,25 @@ pub(crate) fn write_plan(
     store: &dyn ObjectStore,
     generation: u64,
     heads: Vec<PlanHead>,
+    lineage: Lineage,
     deletions: &Unreached,
 ) -> Result<Plan> {
     if generation == 0
         || heads.len() > publish::MAX_SLOTS
+        || lineage.absorbed.len() > publish::MAX_SLOTS
         || deletions.objects().div_ceil(CHUNK as u64) > u64::from(MAX_CHUNKS)
     {
         return Err(Error::RequestTooLarge);
     }
-    // The previous plan cannot be forgotten until this generation finishes. Missing or
-    // unauthentic history fails closed; starting an empty history would resurrect old blocks.
-    let previous = if generation == 1 {
-        None
-    } else {
-        Some(read_plan(context, store, generation - 1)?.ok_or_else(|| Error::Corrupt("maintenance history".into()))?)
-    };
+    // The evidence starts empty every generation: it answers for this plan's deletions only,
+    // so it never grows with the vault's age. The pages of the previous plan's evidence are
+    // ordinary candidates of this one.
     let index = Index::new(context, store);
-    let mut reclaimed = previous.and_then(|plan| plan.reclaimed);
+    let mut reclaimed = None;
     let mut batch = Batch::new();
     for (object, _) in &deletions.0 {
         if let Object::Block(id) = object {
             reclaimed = Some(index.insert(reclaimed, &id.0, &[], &mut batch)?);
-            if reclaimed.is_some_and(|root| root.records > MAX_RECLAIMED_BLOCKS) {
-                return Err(Error::RequestTooLarge);
-            }
             if batch.drafts() >= MAX_BATCH_PAGES / 2 {
                 reclaimed = seal_history(&index, store, reclaimed, &mut batch)?;
             }
@@ -524,6 +606,7 @@ pub(crate) fn write_plan(
         objects: deletions.objects(),
         bytes: deletions.bytes(),
         reclaimed,
+        lineage,
     };
     create_control(context, store, &plan_path(generation), &plan.encode())?;
     read_plan(context, store, generation)?.ok_or_else(|| Error::Corrupt("maintenance plan".into()))
@@ -603,8 +686,9 @@ pub(crate) fn execute(
     Ok((deleted, None))
 }
 
-/// Exact deletion evidence remains queryable even after old plans/chunks are reclaimed.
-/// Missing or damaged index pages are errors, never interpreted as absence of a deletion.
+/// Which of `blocks` this plan authorized for deletion: exact evidence for its own generation,
+/// none for earlier ones (the caller knows how far behind it is). Missing or damaged index
+/// pages are errors, never interpreted as absence of a deletion.
 pub(crate) fn deleted_among(
     context: &Context,
     store: &dyn ObjectStore,
@@ -640,9 +724,24 @@ pub(crate) fn forget_before(store: &dyn ObjectStore, keep: u64) -> Result<()> {
     Ok(())
 }
 
-/// The selected views' writers indexes, read for maximal views and coverage.
-pub(crate) fn published(index: &Index<'_>, selected: &[Selected]) -> Result<Vec<Published>> {
-    selected.iter().map(|view| Published::read(index, view.writer, view.reference, &view.commit)).collect()
+/// The selected views' writers indexes, read for maximal views and coverage: every view that
+/// is read, then the plan's origin if it has one.
+pub(crate) fn published(index: &Index<'_>, selected: &[Selected], plan: Option<&Plan>) -> Result<Vec<Published>> {
+    let mut views = selected
+        .iter()
+        .filter(|view| !view.absorbed)
+        .map(|view| Published::read(index, view.writer, view.reference, &view.commit))
+        .collect::<Result<Vec<_>>>()?;
+    views.extend(origin(index, plan)?);
+    Ok(views)
+}
+
+/// The origin of `plan`, as the view readers start from.
+pub(crate) fn origin(index: &Index<'_>, plan: Option<&Plan>) -> Result<Option<Published>> {
+    let Some((plan, roots)) = plan.and_then(|plan| Some((plan, plan.lineage.origin?))) else {
+        return Ok(None);
+    };
+    Published::origin(index, plan.generation, roots).map(Some)
 }
 
 /// Whether `error` is a metadata page or block that is no longer in storage: a view this session
@@ -744,23 +843,42 @@ mod tests {
     }
 
     #[test]
-    fn deletion_history_survives_generations_and_missing_evidence_is_an_error() {
+    fn deletion_evidence_covers_one_generation_and_missing_evidence_is_an_error() {
         let context = Context::new(Id([1; 16]), zeroize::Zeroizing::new([2; 32]));
         let store = MemStore::new(Arc::new(ManualClock::new(0)));
-        let block = Id([4; 16]);
-        let blocks = HashSet::from([block]);
-        let first = write_plan(&context, &store, 1, vec![], &Unreached(vec![(Object::Block(block), 8 << 20)])).unwrap();
-        let second = write_plan(&context, &store, 2, vec![], &Unreached(vec![])).unwrap();
+        let (first_block, second_block) = (Id([4; 16]), Id([5; 16]));
+        let blocks = HashSet::from([first_block, second_block]);
+        let deleting = |block: Id| Unreached(vec![(Object::Block(block), 8 << 20)]);
+        let first = write_plan(&context, &store, 1, vec![], Lineage::default(), &deleting(first_block)).unwrap();
+        assert_eq!(deleted_among(&context, &store, &first, &blocks).unwrap(), HashSet::from([first_block]));
+        // The next generation answers for its own deletions only, whatever came before.
+        let second = write_plan(&context, &store, 2, vec![], Lineage::default(), &deleting(second_block)).unwrap();
         forget_before(&store, 2).unwrap();
-        assert_eq!(deleted_among(&context, &store, &second, &blocks).unwrap(), blocks);
         assert!(read_plan(&context, &store, 1).unwrap().is_none());
-        assert_eq!(first.reclaimed, second.reclaimed, "unchanged history shares its pages");
+        assert_eq!(deleted_among(&context, &store, &second, &blocks).unwrap(), HashSet::from([second_block]));
+        assert_eq!(second.reclaimed.unwrap().records, 1, "the evidence does not grow with the generations");
+        // A generation that deletes no block has no evidence at all, and needs no earlier plan.
+        let third = write_plan(
+            &context,
+            &store,
+            3,
+            vec![],
+            Lineage::default(),
+            &Unreached(vec![(Object::Page(Id([6; 16])), 32_768)]),
+        );
+        let third = third.unwrap();
+        assert!(third.reclaimed.is_none());
+        assert!(deleted_among(&context, &store, &third, &blocks).unwrap().is_empty());
+        store.delete(&plan_path(3)).unwrap();
+        assert!(
+            write_plan(&context, &store, 5, vec![], Lineage::default(), &Unreached(vec![]))
+                .unwrap()
+                .reclaimed
+                .is_none()
+        );
         let root = second.reclaimed.unwrap();
         store.delete(&root.page.path()).unwrap();
         assert!(deleted_among(&context, &store, &second, &blocks).is_err(), "missing evidence must fail closed");
-        assert!(
-            write_plan(&context, &store, 3, vec![], &Unreached(vec![(Object::Block(Id([5; 16])), 8 << 20)])).is_err()
-        );
     }
 
     #[test]
@@ -773,14 +891,59 @@ mod tests {
         assert_eq!(decode_chunk(&bytes).unwrap(), [Object::Block(Id([4; 16]))]);
         bytes.push(0);
         assert!(decode_chunk(&bytes).is_err());
-        let plan =
-            Plan { generation: 1, id: Id([1; 16]), heads: vec![], chunks: 0, objects: 0, bytes: 0, reclaimed: None };
+        let plan = Plan {
+            generation: 1,
+            id: Id([1; 16]),
+            heads: vec![],
+            chunks: 0,
+            objects: 0,
+            bytes: 0,
+            reclaimed: None,
+            lineage: Lineage::default(),
+        };
         assert_eq!(Plan::decode(1, &plan.encode()).unwrap(), plan);
         let mut bad = plan.clone();
         bad.chunks = MAX_CHUNKS + 1;
         assert!(Plan::decode(1, &bad.encode()).is_err());
-        let mut bad = plan;
+        let mut bad = plan.clone();
         bad.objects = 1;
         assert!(Plan::decode(1, &bad.encode()).is_err());
+        // Evidence naming more blocks than the plan deletes is refused.
+        let mut bad = plan.clone();
+        bad.reclaimed = Some(IndexRoot { page: PageRef { id: Id([3; 16]), digest: [0; 32] }, level: 0, records: 1 });
+        assert!(Plan::decode(1, &bad.encode()).is_err());
+        // A lineage: an origin with every root, and the writers it took in.
+        let root = |id| Some(IndexRoot { page: PageRef { id: Id([id; 16]), digest: [id; 32] }, level: 1, records: 9 });
+        let origin = Roots { entries: root(5), children: root(6), layout: None, writers: root(7) };
+        let absorbed = vec![(Id([2; 16]), 4), (Id([3; 16]), 1)];
+        let mut tidy = plan.clone();
+        tidy.lineage = Lineage { purged: 1, origin: Some(origin), absorbed: absorbed.clone() };
+        assert_eq!(Plan::decode(1, &tidy.encode()).unwrap(), tidy);
+        let mut plain = plan.clone();
+        plain.heads =
+            vec![PlanHead { writer: Id([8; 16]), seq: 2, commit: PageRef { id: Id([9; 16]), digest: [9; 32] } }];
+        plain.lineage = Lineage { purged: 1, origin: None, absorbed };
+        assert_eq!(Plan::decode(1, &plain.encode()).unwrap(), plain);
+        let reject = |change: &dyn Fn(&mut Plan)| {
+            let mut bad = tidy.clone();
+            change(&mut bad);
+            assert!(Plan::decode(1, &bad.encode()).is_err());
+        };
+        // An origin belongs to the generation that removed the records, and keeps no head.
+        reject(&|bad| bad.lineage.purged = 0);
+        reject(&|bad| bad.lineage.purged = 2);
+        reject(&|bad| bad.heads = plain.heads.clone());
+        // Absorbed writers: ascending, each once, a real commit, none of them a kept head.
+        reject(&|bad| bad.lineage.absorbed.reverse());
+        reject(&|bad| bad.lineage.absorbed[1].0 = Id([2; 16]));
+        reject(&|bad| bad.lineage.absorbed[0].1 = 0);
+        let mut bad = plain.clone();
+        bad.lineage.absorbed[0].0 = Id([8; 16]);
+        bad.lineage.absorbed.swap(0, 1);
+        assert!(Plan::decode(1, &bad.encode()).is_err());
+        let mut long = tidy.encode();
+        long.push(0);
+        assert!(Plan::decode(1, &long).is_err());
+        assert!(tidy.encode().len() <= MAX_PLAN_BYTES);
     }
 }

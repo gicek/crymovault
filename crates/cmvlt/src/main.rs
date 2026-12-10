@@ -14,8 +14,8 @@ use crymovault::header;
 use crymovault::{
     Access, ActivityReport, Change, ContentAlg, CountingStore, DeletionCompaction, DeviceState, FileState, Format, Id,
     KdfParams, Kind, LocalStore, MaintenanceReport, MaintenanceStatus, ManualClock, MemStore, MemoryState, ObjectStore,
-    Preview, ReclaimConsent, Recovery, RecoveryKey, RetiredReclaim, RetiredReclaimReport, Role, Secret as VaultSecret,
-    Splice, SystemClock, Upload, Vault, VaultConfig,
+    OptimizeOptions, Preview, ReclaimConsent, Recovery, RecoveryKey, RetiredReclaim, RetiredReclaimReport, Role,
+    Secret as VaultSecret, Splice, SweepReport, SystemClock, Upload, Vault, VaultConfig,
 };
 
 /// Exit codes, for scripts (also listed in `--help`). Usage errors are 2, as in most tools.
@@ -146,6 +146,44 @@ enum Command {
         /// since, nothing is reclaimed: look at `cmvlt activity` again.
         #[arg(long, value_name = "TOKEN")]
         consent: Option<String>,
+    },
+    /// Tidy the vault's storage, whatever it is. With --not-synced space is reclaimed at once
+    /// (as `reclaim`). In a synced folder, or while another device writes through one, what
+    /// no device needs is deleted after a grace period: run it again later.
+    Optimize {
+        /// Also remove the records of deleted entries for good (only where space is
+        /// reclaimed at once).
+        #[arg(long)]
+        purge: bool,
+        /// Other devices write to this vault too: the token `cmvlt activity` printed.
+        #[arg(long, value_name = "TOKEN")]
+        consent: Option<String>,
+        /// How long an object must stay unneeded before it is deleted, in days.
+        #[arg(long, value_name = "DAYS", default_value_t = 7)]
+        grace_days: u64,
+    },
+    /// Copy everything this vault shows into another vault, made beforehand with `create`
+    /// (its password: CMV_NEW_PASSWORD or a prompt). Deleted entries, replaced versions and
+    /// the list of devices stay behind. A run that stopped is started again.
+    Migrate {
+        /// The other vault's directory.
+        #[arg(long, value_name = "DIR")]
+        to: PathBuf,
+        /// The other vault's device state file (default: ~/.crymovault/{vault id}.cbor).
+        #[arg(long, value_name = "FILE")]
+        to_state: Option<PathBuf>,
+        /// The other vault's directory is not filled by a sync client.
+        #[arg(long)]
+        to_not_synced: bool,
+        /// Read every file back from the other vault and compare it with this one.
+        #[arg(long)]
+        verify: bool,
+    },
+    /// Content this device made and could not publish (a write cut off, and the vault
+    /// tidied more than once before this device came back). Without an action, lists it.
+    Drafts {
+        #[command(subcommand)]
+        action: Option<DraftAction>,
     },
     /// What deleting has left in the vault's metadata; `compact` shrinks deleted entries to
     /// their kind and tombstone (their names and places leave the vault). Only in a vault with
@@ -299,11 +337,19 @@ fn vault_dir(cli: &Cli) -> &std::path::Path {
     cli.vault.as_deref().expect("main checks --vault before running a vault command")
 }
 
-fn state_path(cli: &Cli, vault_id: Id) -> PathBuf {
-    cli.state.clone().unwrap_or_else(|| {
+fn state_path(state: &Option<PathBuf>, vault_id: Id) -> PathBuf {
+    state.clone().unwrap_or_else(|| {
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
         home.join(".crymovault").join(format!("{}.cbor", vault_id.encode()))
     })
+}
+
+#[derive(Subcommand)]
+enum DraftAction {
+    /// Write a draft's bytes to a local file.
+    Get { id: String, local: PathBuf },
+    /// Forget drafts: the IDs given, or all of them.
+    Discard { ids: Vec<String> },
 }
 
 fn config() -> VaultConfig {
@@ -457,7 +503,7 @@ fn recover_to(reader: &mut impl Read, root: &std::path::Path, relative: &std::pa
 fn open(cli: &Cli, config: VaultConfig) -> Fallible<Vault> {
     let store = store(cli);
     let body = header::decode(&header::read(store.as_ref(), header::FILE_NAME)?)?;
-    let path = state_path(cli, body.vault_id);
+    let path = state_path(&cli.state, body.vault_id);
     // Metadata pages are cached beside the state file (docs/FORMAT.md, page cache): `<state>.pages/`.
     let config = VaultConfig { page_cache: Some(path.with_extension("pages")), ..config };
     // The state file is written with the first commit; until then the device is new here.
@@ -536,6 +582,7 @@ const RETIRED_NEEDS_DECLARATION: CliError =
     CliError("reclaim --retired deletes only with --single-writer or --consent");
 const BAD_CONSENT: CliError = CliError("invalid consent token; copy it from cmvlt activity");
 const BAD_WRITER: CliError = CliError("invalid writer identity; copy it from cmvlt members");
+const BAD_DRAFT: CliError = CliError("invalid draft ID; copy it from cmvlt drafts");
 const CANNOT_OPEN_LOCAL: CliError = CliError("cannot open local file");
 /// `thumbnail set`: the local image is refused before it is read in.
 const THUMBNAIL_TOO_LARGE: CliError = CliError("the local image is larger than the 64 KiB thumbnail limit");
@@ -608,7 +655,7 @@ fn run(cli: &Cli) -> Fallible<()> {
             let store = store(cli);
             let password = new_password(SecretEnv::Password)?;
             let prepared = Vault::prepare_create(store, &password, config())?;
-            let path = state_path(cli, prepared.vault_id());
+            let path = state_path(&cli.state, prepared.vault_id());
             let (file, mut device) = FileState::open(&path)?;
             if path.try_exists()? {
                 return Err(CliError("the state file already exists").into());
@@ -632,7 +679,13 @@ fn run(cli: &Cli) -> Fallible<()> {
         Command::Probe { local } => return probe(local),
         _ => {}
     }
-    let mut vault = open(cli, config())?;
+    let opened_with = match &cli.command {
+        Command::Optimize { grace_days, .. } => {
+            VaultConfig { sweep_grace_ms: grace_days.saturating_mul(24 * 60 * 60 * 1000), ..config() }
+        }
+        _ => config(),
+    };
+    let mut vault = open(cli, opened_with)?;
     match &cli.command {
         Command::Info => {
             println!("vault     {}", vault.vault_id().encode());
@@ -860,6 +913,75 @@ fn run(cli: &Cli) -> Fallible<()> {
                 print_report(&report);
             }
         }
+        Command::Optimize { purge, consent, .. } => {
+            let consent = consent.as_deref().map(ReclaimConsent::from_token).transpose().map_err(|_| BAD_CONSENT)?;
+            let report = vault.optimize(&OptimizeOptions { consent, purge: *purge })?;
+            if let Some(reclaim) = &report.reclaim {
+                print_report(reclaim);
+                if reclaim.purged > 0 {
+                    println!("{} deleted entries removed for good", reclaim.purged);
+                }
+            }
+            if let Some(sweep) = &report.sweep {
+                if report.compacted_blocks > 0 {
+                    println!("{} block(s) ({} bytes) compacted", report.compacted_blocks, report.compacted_bytes);
+                }
+                print_sweep(sweep);
+            }
+        }
+        Command::Migrate { to, to_state, to_not_synced, verify } => {
+            let store = LocalStore::new(to);
+            let store: Arc<dyn ObjectStore> =
+                Arc::new(if *to_not_synced { store.with_consistent_listing() } else { store });
+            let body = header::decode(&header::read(store.as_ref(), header::FILE_NAME)?)?;
+            if body.vault_id == vault.vault_id() {
+                return Err(CliError("the other vault is this vault").into());
+            }
+            let path = state_path(to_state, body.vault_id);
+            let config = VaultConfig { page_cache: Some(path.with_extension("pages")), ..config() };
+            let (file, mut state) = FileState::open(path)?;
+            state.set_label(&device_name());
+            let password = existing("Password of the other vault", SecretEnv::NewPassword)?;
+            let secret = VaultSecret::Password(&password);
+            let mut target = Vault::unlock(store, Arc::new(SystemClock), &secret, config, file, state, Access::Write)?;
+            let options = crymovault::migrate::MigrateOptions { verify: *verify };
+            let report = crymovault::migrate::migrate(&vault, &mut target, &options, &mut |_| {})?;
+            println!(
+                "copied {} file(s) ({} bytes), {} folder(s), {} link(s), {} hard link(s); {} already there, {} unfinished upload(s) left out, {} verified",
+                report.files,
+                report.bytes,
+                report.directories,
+                report.links,
+                report.hard_links,
+                report.already_there,
+                report.incomplete,
+                report.verified
+            );
+        }
+        Command::Drafts { action } => match action {
+            None => {
+                let drafts = vault.drafts()?;
+                for draft in &drafts {
+                    println!("{}  {:>12} bytes", draft.id.encode(), draft.size);
+                }
+                if drafts.is_empty() {
+                    println!("no drafts");
+                }
+            }
+            Some(DraftAction::Get { id, local }) => {
+                let id = Id::decode(id).ok_or(BAD_DRAFT)?;
+                download_to(&mut vault.open_draft(id)?, local)?;
+            }
+            Some(DraftAction::Discard { ids }) => {
+                let ids = if ids.is_empty() {
+                    vault.drafts()?.into_iter().map(|draft| draft.id).collect()
+                } else {
+                    ids.iter().map(|id| Id::decode(id).ok_or(BAD_DRAFT)).collect::<Result<Vec<Id>, _>>()?
+                };
+                vault.discard_drafts(&ids)?;
+                println!("discarded {} draft(s)", ids.len());
+            }
+        },
         Command::Deletions { action } => {
             if action.as_deref() == Some("compact") {
                 match vault.compact_deletions()? {
@@ -1119,6 +1241,24 @@ fn utc(ms: u64) -> String {
     let month = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = yoe + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+fn print_sweep(report: &SweepReport) {
+    println!(
+        "{:?}: {} object(s) ({} bytes) deleted, {} ({} bytes) waiting out the grace period, {} ({} bytes) due",
+        report.status,
+        report.deleted,
+        report.deleted_bytes,
+        report.waiting,
+        report.waiting_bytes,
+        report.due,
+        report.due_bytes
+    );
+    if let Some(due) = report.next_due_ms {
+        let now = crymovault::Clock::now_ms(&SystemClock);
+        let hours = due.saturating_sub(now).div_ceil(60 * 60 * 1000);
+        println!("run `cmvlt optimize` again in about {hours} hour(s) to delete what is waiting");
+    }
 }
 
 fn print_retired(report: &RetiredReclaimReport) {

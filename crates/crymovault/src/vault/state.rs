@@ -48,6 +48,19 @@ pub struct DeviceState {
     /// not have finished (announced, not yet completed); withdrawn by the next run.
     #[serde(default)]
     pub(super) compacting: Vec<Id>,
+    /// Content versions this device made and could not publish: its changes were more than
+    /// one maintenance generation behind, so nothing could tell whether their blocks were
+    /// still in storage ([`Vault::drafts`]). A change set of those versions alone,
+    /// `nonce(24) | ciphertext` under `K_local`, AAD `cmv/drafts | vault_id`.
+    #[serde(default, with = "crate::object::byte_string")]
+    pub(super) drafts: Vec<u8>,
+    /// Objects [`Vault::sweep`] saw unneeded, by when it first did: deleted once they have
+    /// stayed so for the grace period.
+    #[serde(default)]
+    pub(super) sweep: Vec<super::sweep::SweepMark>,
+    /// When the view was last read from storage, on this device's clock (milliseconds).
+    #[serde(default)]
+    pub(super) view_ms: u64,
 }
 
 /// Since the last maintenance that reclaimed and left nothing to compact: metadata pages this
@@ -70,15 +83,25 @@ pub(super) struct MaintainCounters {
 pub(super) struct SavedChanges {
     pub(super) writer: Id,
     pub(super) seq: u64,
+    /// The maintenance generation the changes were made under: what they refer to was in
+    /// storage then, and only later generations can have reclaimed it.
+    #[serde(default)]
+    pub(super) generation: u64,
     /// Any length: not a fixed-size encrypted page.
     #[serde(with = "crate::object::byte_string")]
     pub(super) sealed: Vec<u8>,
 }
 
 impl SavedChanges {
-    pub(super) fn seal(context: &Context, writer: Id, seq: u64, changes: &view::ChangeSet) -> Result<Self> {
+    pub(super) fn seal(
+        context: &Context,
+        writer: Id,
+        seq: u64,
+        generation: u64,
+        changes: &view::ChangeSet,
+    ) -> Result<Self> {
         let plaintext = Zeroizing::new(changes.encode()?);
-        Ok(Self { writer, seq, sealed: context.seal_local(writer, seq, &plaintext) })
+        Ok(Self { writer, seq, generation, sealed: context.seal_local(writer, seq, &plaintext) })
     }
     pub(super) fn open(&self, context: &Context) -> Result<view::ChangeSet> {
         view::ChangeSet::decode(&context.open_local(self.writer, self.seq, &self.sealed)?)
@@ -388,7 +411,7 @@ mod tests {
         assert_eq!((state.hlc, state.label.as_str(), state.header_epoch), (0, "", 0));
         assert!(state.changes.is_none() && state.plan.is_none() && state.retired.is_empty());
         assert_eq!(state.maintain, MaintainCounters::default());
-        assert!(state.compacting.is_empty() && state.mount_receipts.is_none());
+        assert!(state.compacting.is_empty() && state.mount_receipts.is_none() && state.drafts.is_empty());
         assert_eq!(DeviceState::default().schema, 0, "a file without the field reads as the first layout");
     }
 
@@ -604,14 +627,14 @@ mod tests {
         let (vault, _) = create(MemoryState::new(), DeviceState::new());
         let writer = vault.writer_id().unwrap();
         let changes = view::ChangeSet::default();
-        let saved = SavedChanges::seal(&vault.context, writer, 3, &changes).unwrap();
-        assert_eq!((saved.writer, saved.seq), (writer, 3));
+        let saved = SavedChanges::seal(&vault.context, writer, 3, 5, &changes).unwrap();
+        assert_eq!((saved.writer, saved.seq, saved.generation), (writer, 3, 5));
         assert_eq!(saved.open(&vault.context).unwrap(), changes);
         let other = SavedChanges { seq: 4, ..saved.clone() };
         assert!(other.open(&vault.context).is_err());
         let other = SavedChanges { writer: Id([7; 16]), ..saved.clone() };
         assert!(other.open(&vault.context).is_err());
-        let again = SavedChanges::seal(&vault.context, writer, 3, &changes).unwrap();
+        let again = SavedChanges::seal(&vault.context, writer, 3, 5, &changes).unwrap();
         assert_ne!(again.sealed, saved.sealed, "a fresh nonce every time");
         let (other_vault, _) = create(MemoryState::new(), DeviceState::new());
         assert!(saved.open(&other_vault.context).is_err(), "another vault's key");
@@ -621,7 +644,8 @@ mod tests {
     fn save_changes_registers_retired_versions_within_the_state_budget() {
         let (mut vault, _) = create(MemoryState::new(), DeviceState::new());
         let writer = vault.writer_id().unwrap();
-        let saved = |vault: &Vault| SavedChanges::seal(&vault.context, writer, 2, &view::ChangeSet::default()).unwrap();
+        let saved =
+            |vault: &Vault| SavedChanges::seal(&vault.context, writer, 2, 0, &view::ChangeSet::default()).unwrap();
         let note = |n: u8| retired::Note {
             entry: Id([n; 16]),
             versions: Versions::from([(writer, 1)]),

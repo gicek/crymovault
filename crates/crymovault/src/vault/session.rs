@@ -26,7 +26,9 @@ impl PreparedVault {
         self.store.barrier()?;
         let mut vault =
             Vault::open(self.store, clock, self.config, self.body, self.keys, self.bytes, file, device, Access::Write)?;
-        vault.commit(View::default())?;
+        // The empty view of a vault made just now is as new as a view gets.
+        let made_ms = vault.clock.now_ms();
+        vault.commit(View { read_ms: made_ms, ..View::default() })?;
         Ok((vault, self.recovery))
     }
 }
@@ -128,6 +130,7 @@ impl Vault {
             announced: 0,
             budget: COMMIT_BUDGET,
             reclaim_progress: None,
+            behind: false,
             state_limit: MAX_STATE_BYTES,
         })
     }
@@ -207,6 +210,14 @@ impl Vault {
         // saved changes are published again below). Any other failure is decided after
         // discovery: if storage lost or damaged this identity's own slots, the identity is
         // replaced rather than every open failing; otherwise it is an error.
+        // On storage without complete listings a commit prepared long ago is not published as
+        // it is: a delayed reclaim may have deleted pages it builds on. Its changes are saved
+        // and are published again below, on the view read now.
+        if self.writer.as_ref().is_some_and(|slot| slot.state.has_pending())
+            && self.view_stale(self.device.lock().expect("device state").view_ms)
+        {
+            self.with_publisher(|publisher| publisher.discard_pending())?;
+        }
         let resume_error = match self.resume_pending() {
             Ok(()) => None,
             Err(_) if self.identity_taken()? => {
@@ -220,6 +231,7 @@ impl Vault {
             Err(error) => Some(error),
         };
         let anchors = self.device.lock().expect("device state").anchors.clone();
+        let read_ms = self.clock.now_ms();
         let found = discover(&self.context, self.store.as_ref(), &anchors)?;
         let mut issues = found.issues().to_vec();
         let own_id = self.writer.as_ref().map(|slot| slot.state.writer());
@@ -257,9 +269,9 @@ impl Vault {
                 match maintenance::read_plan(&self.context, self.store.as_ref(), newest)? {
                     Some(plan) => self.save_device(|device| device.plan = Some(plan))?,
                     None if self.store.consistent_listing() && self.can_write() && issues.is_empty() => {
-                        if let Some((heads, deletions)) = self.compute_plan(&found.anchors())? {
-                            let plan =
-                                maintenance::write_plan(&self.context, self.store.as_ref(), newest, heads, &deletions)?;
+                        if let Some((heads, lineage, deletions)) = self.compute_plan(&found.anchors(), None)? {
+                            let (context, store) = (&self.context, self.store.as_ref());
+                            let plan = maintenance::write_plan(context, store, newest, heads, lineage, &deletions)?;
                             self.save_device(|device| device.plan = Some(plan))?;
                             self.save_device(|device| device.anchors = found.anchors())?;
                             return Ok(Step::Restart);
@@ -272,8 +284,14 @@ impl Vault {
         }
         let plan = self.device.lock().expect("device state").plan.clone();
         let selected = maintenance::select(&self.context, self.store.as_ref(), &found.heads, plan.as_ref())?;
-        let mut heads: Vec<(Id, PageRef, publish::Commit)> =
-            selected.iter().map(|view| (view.writer, view.reference, view.commit.clone())).collect();
+        // A head a plan's origin took in is not read: the origin, or the views made on it,
+        // hold everything in it.
+        let mut heads: Vec<(Id, PageRef, publish::Commit)> = selected
+            .iter()
+            .filter(|view| !view.absorbed)
+            .map(|view| (view.writer, view.reference, view.commit.clone()))
+            .collect();
+        let mut observed_hlc = selected.iter().map(|view| view.commit.observed_hlc).max().unwrap_or(0);
         // This device's newest head, if storage does not show it yet (eventual consistency, or
         // its slots lost): what it published is still merged from this device's record of it.
         let own = self.writer.as_ref().and_then(|slot| slot.state.head().cloned());
@@ -287,6 +305,7 @@ impl Vault {
                             || plan.head(own.writer).is_some_and(|kept| own.seq <= kept.seq)
                     });
                     if safe {
+                        observed_hlc = observed_hlc.max(commit.observed_hlc);
                         self.announced = self.announced.max(commit.maintenance_generation);
                         heads.retain(|(writer, ..)| *writer != own.writer);
                         heads.push((own.writer, own.commit, commit));
@@ -317,7 +336,7 @@ impl Vault {
                     }
                     // A plan is being made: whether it keeps that commit is not known yet.
                     (true, false, true) => None,
-                    _ => Some(saved.open(&self.context)?),
+                    _ => Some((saved.open(&self.context)?, saved.generation)),
                 }
             }
             None => None,
@@ -341,7 +360,6 @@ impl Vault {
         // Discovery succeeded: its anchors are trusted from here on, whatever the merge does.
         // The bound is the selected commits' observed HLC. An unsafe newest head has been
         // replaced by the plan's earlier commit, and that earlier summary is what was merged.
-        let observed_hlc = heads.iter().map(|(_, _, commit)| commit.observed_hlc).max().unwrap_or(0);
         self.save_device(|device| {
             device.anchors = found.anchors();
             device.hlc = device.hlc.max(observed_hlc);
@@ -359,6 +377,9 @@ impl Vault {
                 self.replace_identity()?;
             }
         }
+        // The plan's origin: the view every commit of its generation was made on. Without it
+        // nothing can be shown, so failing to read it fails the refresh.
+        published.extend(maintenance::origin(&self.index(), plan.as_ref())?);
         let writable = self.can_write();
         self.issues = issues;
         let maximal = view::maximal(&published);
@@ -376,6 +397,9 @@ impl Vault {
             )
         });
         let mut merged = base.map(|i| View::of(&published[i])).unwrap_or_default();
+        self.behind = maximal.len() > 1 || base.is_some_and(|i| Some(published[i].writer) != own_id);
+        merged.read_ms = read_ms;
+        merged.generation = plan.as_ref().map_or(0, |plan| plan.generation);
         // A writer publishes a merge too large for one commit as it goes: each part is a join
         // of what both views hold, and the other view counts as covered only after the last.
         let budget = if writable { self.budget } else { usize::MAX };
@@ -398,16 +422,28 @@ impl Vault {
             }
             view::join_writers(&mut merged, other);
         }
-        if let Some(changes) = unpublished.filter(|_| self.can_write()) {
-            // Evidence of reclaimed blocks, only when the changes carry versions made here.
+        if let Some((changes, base)) = unpublished.filter(|_| self.can_write()) {
+            // Evidence of reclaimed blocks, only when the changes carry versions made here. A
+            // plan answers for its own generation: changes made under the generation before it
+            // are checked against it. Changes further behind have no evidence left, so none
+            // of the versions made here is published; they are kept as drafts, saved before
+            // the change set that held them is replaced.
             let blocks = changes.blocks();
+            let latest = plan.as_ref().map_or(0, |plan| plan.generation);
             let reclaimed = match &plan {
-                Some(plan) if !blocks.is_empty() => {
-                    maintenance::deleted_among(&self.context, self.store.as_ref(), plan, &blocks)?
+                Some(plan) if !blocks.is_empty() && latest <= base.saturating_add(1) => {
+                    Some(maintenance::deleted_among(&self.context, self.store.as_ref(), plan, &blocks)?)
                 }
-                _ => HashSet::new(),
+                _ if latest > base.saturating_add(1) => None,
+                _ => Some(HashSet::new()),
             };
-            view::rebase(&self.index(), &mut merged, &changes, &reclaimed)?;
+            let evidence = reclaimed.as_ref().map_or(view::Evidence::Lost, view::Evidence::Reclaimed);
+            // Deletion records removed since the changes were made: an entry they change that
+            // is gone stays gone.
+            let purged = plan.as_ref().is_some_and(|plan| plan.lineage.purged > base);
+            let held_back = view::rebase(&self.index(), &mut merged, &changes, evidence, purged)?;
+            self.keep_drafts(&changes.drafts(&held_back))?;
+            merged.rebased = true;
             if !merged.local.is_empty() {
                 return self.publish_or_restart(merged);
             }

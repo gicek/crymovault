@@ -104,7 +104,8 @@ arguments of each command, and `cmvlt --help` ends with the exit-code table belo
 |---|---|
 | Browse and inspect | `ls`, `stat`, `info`, `preview`, `thumbnail get`, `probe` |
 | Write and arrange | `put`, `get`, `edit`, `mkdir`, `mv`, `rm`, `thumbnail set` |
-| Devices and space | `members`, `retire`, `activity`, `reclaim`, `deletions [compact]` |
+| Devices and space | `members`, `retire`, `activity`, `optimize`, `reclaim`, `deletions [compact]`, `drafts` |
+| Move to a new vault | `migrate --to <DIR>` |
 | Keys and recovery | `passwd`, `recover`, `--recovery` (unlock with the recovery key) |
 | Benchmarks | `bench crypto`, `bench kdf`, `bench list`, `bench seek` |
 | Mount on macOS | `crymomount --help` (installed with `cargo install crymomount`, or built with `make release-crymomount`) |
@@ -113,10 +114,13 @@ Global options: `-v`/`--vault <DIR>`, `--state <FILE>` (device state; metadata p
 cached beside it), `--recovery`, `--not-synced`. The environment variables `CMV_PASSWORD`,
 `CMV_NEW_PASSWORD` and `CMV_RECOVERY_KEY` replace the prompts.
 
-`--not-synced` declares that a listing of the vault directory is complete at once, which
-reclaiming space requires. Passing it for a directory managed by a sync client (iCloud
-Drive, Dropbox, OneDrive and the like) can delete objects another device has not
-uploaded yet. An interrupted batch upload resumes file by file. `passwd` rewraps the root
+`--not-synced` declares that directory listings are complete. Use it only on a directory
+that no sync client manages. On eligible storage, `optimize` reclaims space immediately
+and `--purge` also removes deletion records. On synced storage, run `optimize` again after
+the grace period (`--grace-days`, default 7). Choose a period longer than the maximum sync
+delay across your devices.
+
+An interrupted batch upload resumes file by file. `passwd` rewraps the root
 key only; if you suspect the root key itself has leaked, move the data into a new vault.
 
 A device joins a vault under a name that `members` and `activity` show to every member:

@@ -223,7 +223,7 @@ impl Vault {
         }
         let selected = maintenance::select(&self.context, self.store.as_ref(), &found.heads, plan.as_ref())?;
         let index = self.index();
-        let Ok(published) = maintenance::published(&index, &selected) else {
+        let Ok(published) = maintenance::published(&index, &selected, plan.as_ref()) else {
             return Ok(None);
         };
         let mut reach = Reach::default();

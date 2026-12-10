@@ -6,6 +6,18 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `optimize` reclaims space immediately on eligible storage or after a grace period on synced storage.
+- `optimize --purge` removes deletion records during immediate reclamation.
+- `drafts` lists, exports and discards unpublished file versions retained on this device.
+- `migrate` copies visible entries between vaults, with resume and optional content verification.
+- `Vault::save_status` reports pending publication, unconfirmed changes and local drafts.
+
+### Changed
+
+- Format 1 now uses per-generation deletion evidence and records each writer’s most recent synced-storage commit. To move an older development vault, export it with its original build and import the files into a new vault.
+
 ## [0.2.0] - 2026-12-02
 
 ### Changed

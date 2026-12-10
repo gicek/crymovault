@@ -51,6 +51,21 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
+/// Hashes authenticated file ranges without converting storage errors to I/O errors.
+pub(crate) fn sha256_reader(mut reader: crate::FileReader) -> crate::Result<[u8; 32]> {
+    use sha2::Digest;
+    let mut hash = Sha256::new();
+    let mut offset = 0;
+    loop {
+        let bytes = reader.read_at(offset, 1 << 20)?;
+        if bytes.is_empty() {
+            return Ok(hash.finalize().into());
+        }
+        offset += bytes.len() as u64;
+        hash.update(bytes);
+    }
+}
+
 /// Constant-time comparison for MACs and hashes. The accumulator goes through `black_box` so
 /// the optimizer cannot turn the fold back into an early-exit compare.
 pub fn equal(a: &[u8], b: &[u8]) -> bool {

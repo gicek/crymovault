@@ -9,12 +9,14 @@
 //! (see `view.rs` for the merge and display rules).
 
 mod commit;
+mod drafts;
 mod edit;
 mod listing;
 mod maintain;
 mod retired;
 mod session;
 mod state;
+mod sweep;
 #[cfg(test)]
 mod tests;
 mod tree;
@@ -48,7 +50,9 @@ use crate::{Error, Id, ObjectStore, Result};
 
 use state::MAX_STATE_BYTES;
 
+pub use drafts::{Draft, SaveStatus};
 pub use state::{DeviceState, FileState, MemoryState, MountCacheAnchor, StateFile};
+pub use sweep::{OptimizeOptions, OptimizeReport, SweepReport};
 pub use upload::UploadSession;
 
 const HEADER: &str = header::FILE_NAME;
@@ -145,6 +149,13 @@ pub struct VaultConfig {
     /// same generation's plan. 0 deletes everything in one call. For an integrator that holds a
     /// lock while it maintains (CrymoMount: its NFS client tolerates only a bounded pause).
     pub reclaim_batch_objects: u64,
+    /// How long an object must stay unneeded before [`Vault::sweep`] deletes it, in
+    /// milliseconds on this device's clock; 7 days by default. Longer than any device's
+    /// commit can take to reach storage after the view it was made on was read.
+    pub sweep_grace_ms: u64,
+    /// Whether [`Vault::optimize_if_due`] runs where space is reclaimed with a delay (off by
+    /// default: there, tidying is the user's command).
+    pub sweep_automatically: bool,
 }
 
 impl Default for VaultConfig {
@@ -162,6 +173,8 @@ impl Default for VaultConfig {
             compact_below_percent: 50,
             compact_batch_blocks: 4,
             reclaim_batch_objects: 0,
+            sweep_grace_ms: 7 * 24 * 60 * 60 * 1000,
+            sweep_automatically: false,
         }
     }
 }
@@ -449,13 +462,16 @@ pub struct MaintenanceReport {
     pub compacted_blocks: u64,
     /// Live bytes moved by that.
     pub compacted_bytes: u64,
+    /// Deleted entries whose records this call's plan removed from the vault
+    /// ([`Vault::purge_deletions`]).
+    pub purged: u64,
 }
 
 /// The outcome of a maintenance or retired-content reclaim call: the `status` of a
 /// [`MaintenanceReport`] or a [`RetiredReclaimReport`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MaintenanceStatus {
-    /// Storage cannot promise complete listings (a sync folder): nothing is reclaimed here.
+    /// Immediate reclamation is unavailable because the store or another active writer uses incomplete listings.
     Unsupported,
     /// A writer could not be read completely: no plan is made rather than risk its data.
     Incomplete,
@@ -475,7 +491,16 @@ pub enum MaintenanceStatus {
 
 impl MaintenanceReport {
     fn status(status: MaintenanceStatus, generation: u64) -> Self {
-        Self { status, generation, objects: 0, bytes: 0, deleted: 0, compacted_blocks: 0, compacted_bytes: 0 }
+        Self {
+            status,
+            generation,
+            objects: 0,
+            bytes: 0,
+            deleted: 0,
+            compacted_blocks: 0,
+            compacted_bytes: 0,
+            purged: 0,
+        }
     }
 }
 
@@ -604,6 +629,9 @@ pub struct Vault {
     /// memory only: after a crash the deletions start over, and deleting what is gone costs
     /// little.
     reclaim_progress: Option<(u64, u32, usize, bool)>,
+    /// The view holds more than this device's newest commit does: other writers' views it
+    /// merged, or it is another writer's view. Publishing it makes this device's head current.
+    behind: bool,
     /// [`MAX_STATE_BYTES`]; smaller in unit tests, so a retired-content record can miss the budget.
     state_limit: usize,
 }
