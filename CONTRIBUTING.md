@@ -27,6 +27,7 @@ Python 3.
 | `make ci-linux` | The Linux subset of the gate: library and `cmvlt` only |
 | `make verify-edit-formats` | Partial edits of real document formats through `cmvlt edit` (`scripts/check-edit-formats.py`; macOS only, uses `textutil` and QuickLook) |
 | `make verify-mount` | Migrate, mount, protect and unprotect end to end on a real mount (`scripts/check-mount.py` with `scripts/mount-harness.py`; macOS only, uses the system NFS client) |
+| `make verify-mount-faults` | Fill a temporary APFS disk image to test ENOSPC, retry the migration and compare the plaintext and decrypted file on a clone made before detach (macOS with APFS temporary storage) |
 | `make bench-core` | Library benchmarks (`index`, `discovery`, `vault`, `native`; plain programs with `harness = false`) |
 | `make bench-cmvlt` | `cmvlt bench crypto`, `kdf`, `list`, `seek` (in memory) |
 | `make golden` | Write format-vector candidates to `target/golden/` for review |
@@ -42,12 +43,15 @@ CI (`.github/workflows/ci.yml`) runs `make ci` on macOS and `make ci-linux` on U
 passes when the result lines say `test result: ok` and
 `advisories ok, bans ok, licenses ok, sources ok`.
 
+The migration tests run child processes against temporary jobs. They interrupt filesystem operations and inject sync errors during the switch, comparison, cleanup and rollback. The mount harness kills and restarts the CLI at reported stages. The live disk image check exercises cold recovery with host caches still present. Physical power loss needs separate hardware testing.
+
 Run the additional checks when your change touches their area:
 
 | Change | Run as well |
 |---|---|
 | Uploads, block manifests, partial edits | `make verify-edit-formats` |
 | Anything under `crates/crymomount` | `make verify-mount` |
+| Migration persistence or cleanup | `make verify-mount-faults` |
 | Preview probing | `make fuzz FUZZ=preview` for a while |
 | Thumbnail cleaning | `make fuzz FUZZ=thumbnail` |
 | Header parsing | `make fuzz FUZZ=header` |

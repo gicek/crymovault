@@ -7,6 +7,7 @@ Run by `make verify-mount`; not part of `make test`. Needs macOS and a built `cm
 pointing at a debug directory).
 """
 
+import errno
 import glob
 import hashlib
 import os
@@ -344,6 +345,18 @@ def check_recover(root):
         started.append((proc, data))
         wait_for(lambda: mounted(data), "the hanging protect to mount", proc)
         time.sleep(1.0)
+        # Checking is read-only even after the kernel has mounted the directory.
+        for path, mode in (("big.bin", "wb"), ("new", "xb")):
+            try:
+                with open(os.path.join(data, path), mode) as fh:
+                    fh.write(b"early")
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except OSError as error:
+                if error.errno not in (errno.EROFS, errno.EACCES, errno.EPERM):
+                    raise
+            else:
+                raise SystemExit("protect accepted a write before the comparison was committed")
         # While that protect holds the directory, a second protect or an unprotect of the
         # same directory is refused at once instead of starting a second migration.
         for args in (("protect", data, "--recovery-key-out", os.path.join(root, "k-second")), ("unprotect", data)):
@@ -367,6 +380,69 @@ def check_recover(root):
             raise SystemExit("the protect resumed over a dead mount does not match the original")
         stop_mount(proc, data)
         started.clear()
+        # A reserved directory must never be treated as disposable Finder metadata.
+        data, _ = fill("Reserved")
+        os.mkdir(os.path.join(data, ".DS_Store"))
+        child = os.path.join(data, ".DS_Store", "child")
+        with open(child, "wb") as fh:
+            fh.write(b"keep")
+        key = os.path.join(root, "k-reserved")
+        result = crymomount("protect", data, "--recovery-key-out", key, check=False)
+        if result.returncode == 0 or os.path.exists(key) or not os.path.isfile(child):
+            raise SystemExit("reserved directory was not refused at preflight")
+
+        # A mismatch cannot decide which copy to destroy. Abandoning restores the
+        # changed backup but leaves the vault with its original content available.
+        data, _ = fill("Diverged")
+        key = os.path.join(root, "k-diverged")
+        headers = lambda: set(glob.glob(os.path.join(home, "Library", "Application Support",
+                                                     "CrymoVault", "Vaults", "*", "main.crymovault")))
+        before = headers()
+        result = crymomount("protect", data, "--recovery-key-out", key, check=False,
+                            extra={"CRYMOMOUNT_TEST_AFTER_COMPARE": "stop"})
+        backup, = glob.glob(data + ".crymo-backup-*")
+        header, = headers() - before
+        with open(os.path.join(backup, "big.bin"), "wb") as fh:
+            fh.write(b"changed")
+        result = crymomount("protect", data, check=False, extra={"CRYMOMOUNT_TEST_AFTER_COMPARE": "stop"})
+        if result.returncode == 0 or not os.path.isdir(backup) or not os.path.isfile(header):
+            raise SystemExit("mismatch lost a copy")
+        crymomount("unprotect", data)
+        with open(os.path.join(data, "big.bin"), "rb") as fh:
+            if fh.read() != b"changed" or not os.path.isfile(header):
+                raise SystemExit("abandoning lost a copy")
+        # Stop the real CLI at each reported stage. The Rust sweep separately
+        # stops inside the filesystem operations, independent of pipe timing.
+        import json
+        for stage in ("creating", "importing", "verifying", "switching", "mounting", "comparing", "cleaning"):
+            data, expected = fill("Stop-" + stage)
+            key = os.path.join(root, "key-" + stage)
+            proc = background("--json", "protect", data, "--recovery-key-out", key)
+            started.append((proc, data))
+            for line in proc.stdout:
+                event = json.loads(line)
+                if event["event"] == "stage" and event["stage"] == stage:
+                    proc.kill()
+                    proc.wait(timeout=10)
+                    break
+                if event["event"] in ("protected", "error"):
+                    raise SystemExit(f"protect did not reach {stage}")
+            else:
+                raise SystemExit(f"protect stopped before {stage}")
+            stop_mount(proc, data, force=True)
+            started.clear()
+            proc = background("protect", data, "--recovery-key-out", key + "-retry")
+            started.append((proc, data))
+            wait_for(lambda: mounted(data) and not glob.glob(data + ".crymo-backup-*"),
+                     f"recovery after {stage}", proc)
+            if tree(data) != expected:
+                raise SystemExit(f"mount differed after {stage}")
+            stop_mount(proc, data)
+            started.clear()
+            crymomount("unprotect", data)
+            if tree(data) != expected:
+                raise SystemExit(f"export differed after {stage}")
+            print(f"protect interruption at {stage}: ok", flush=True)
         print(f"protect recovery: ok (read-only directory, unfinished check, lost export, second crymomount refused, kill -9; mount lingered: {lingered})")
     finally:
         for proc, point in reversed(started):

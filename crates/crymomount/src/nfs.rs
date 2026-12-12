@@ -123,6 +123,9 @@ pub fn serve(session: Session, mountpoint: &Path, on_mounted: &mut dyn FnMut()) 
                     // The lock is taken per step: client calls get through between them.
                     let mut guard = shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     let Some(session) = guard.as_mut() else { return };
+                    if session.migration_in_progress() {
+                        break;
+                    }
                     busy |= step(session, now);
                 }
                 pause = crate::idle_pause(busy, started.elapsed());

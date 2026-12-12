@@ -17,7 +17,7 @@ FUZZ ?= preview
 .PHONY: help build release release-cmvlt release-crymomount fmt fmt-check \
         lint lint-core lint-cmvlt lint-crymomount doc doc-open \
         test test-core test-cmvlt test-crymomount deny ci ci-linux \
-        bench-core bench-cmvlt golden fuzz verify-edit-formats verify-mount clean
+        bench-core bench-cmvlt golden fuzz verify-edit-formats verify-mount verify-mount-faults clean
 
 help:
 	@echo "CrymoVault — targets are <action>[-<crate>]; crate is core, cmvlt or crymomount"
@@ -47,6 +47,7 @@ help:
 	@echo ""
 	@echo "Verification (macOS only, not part of ci)"
 	@echo "  make verify-edit-formats   partial edits of real document formats through cmvlt"
+	@echo "  make verify-mount-faults   APFS disk-full and live image recovery checks"
 	@echo "  make verify-mount          mount, migrate, protect and unprotect end to end"
 	@echo ""
 	@echo "Benchmarks and tooling"
@@ -121,6 +122,9 @@ ci-linux: fmt-check lint-core lint-cmvlt test-core test-cmvlt deny
 
 verify-edit-formats: release-cmvlt
 	python3 scripts/check-edit-formats.py
+
+verify-mount-faults: release-cmvlt release-crymomount
+	python3 scripts/check-mount-faults.py
 
 verify-mount: release-cmvlt release-crymomount
 	python3 scripts/check-mount.py

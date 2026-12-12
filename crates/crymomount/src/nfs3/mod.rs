@@ -451,6 +451,19 @@ impl Handler<'_> {
     }
 
     fn procedure(&mut self, procedure: u32, r: &mut Reader<'_>, w: &mut Writer) -> Result<(), Short> {
+        if matches!(procedure, 2 | 7..=15) && self.session.migration_in_progress() {
+            // NFS3ERR_ROFS. Failure arms carry one empty wcc_data, two for
+            // RENAME, and an extra absent post_op_attr for LINK.
+            w.u32(30);
+            if procedure == 15 {
+                w.u32(0);
+            }
+            w.u32(0).u32(0);
+            if procedure == 14 {
+                w.u32(0).u32(0);
+            }
+            return Ok(());
+        }
         match procedure {
             1 => self.getattr(r, w),
             2 => self.setattr(r, w),
@@ -1052,6 +1065,28 @@ mod tests {
 
     fn accepted(reply: &[u8]) -> bool {
         Reader::new(&reply[8..]).u32().unwrap() == 0 && Reader::new(&reply[20..]).u32().unwrap() == 0
+    }
+
+    #[test]
+    fn migration_refuses_every_mutation_with_its_nfs_failure_attributes() {
+        let (server, _, _) = server();
+        let me = rustix::process::getuid().as_raw();
+        let flag = server.session.lock().unwrap().as_mut().unwrap().guard_migration();
+        for procedure in [2, 7, 8, 9, 10, 11, 12, 13, 14, 15] {
+            let reply = server.dispatch(&call(NFS_PROGRAM, procedure, Some(me), &[]));
+            let mut expected = vec![
+                0u8;
+                match procedure {
+                    14 => 20,
+                    15 => 16,
+                    _ => 12,
+                }
+            ];
+            expected[3] = 30;
+            assert_eq!(body(&reply), expected);
+        }
+        flag.store(false, std::sync::atomic::Ordering::Release);
+        assert!(!accepted(&server.dispatch(&call(NFS_PROGRAM, 7, Some(me), &[]))));
     }
 
     #[test]

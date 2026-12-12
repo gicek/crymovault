@@ -143,7 +143,9 @@ Exit codes:
 | 6 | The vault changed under the command; run it again |
 
 `crymomount protect <dir>` creates a vault, moves the directory's files in, mounts the vault in
-place and then deletes the plaintext. Try it on a directory you can rebuild first. The
+place and then deletes the verified plaintext backup. Keep the source and backup idle
+until protection finishes. The mount rejects writes during verification. If the copies
+disagree, CrymoMount keeps both. Try it on a directory you can rebuild first. The
 import splits hard links into separate files, and extended attributes and Finder metadata
 are not kept; `protect` prints a note for each. `crymomount unprotect`, `migrate`, `rollback`,
 `status`, `unmount` and `cache discard` are described in `crymomount --help`; the conditions

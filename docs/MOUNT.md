@@ -332,12 +332,12 @@ If killed halfway, running `crymomount protect <dir>` again continues from the r
 | 2. Recovery key | At an interactive terminal: the key is printed and its last group must be typed back (three tries); with `--recovery-key-out <file>`: written to a new file (`0600`, not inside the directory, must not exist); with `--json`: a `recovery_key` event is sent and the caller writes back `confirm`. After confirmation the stage becomes `publishing`, the header is published exclusively and the initial view committed, and the stage becomes `migrating`. **Reason**: step 6 deletes the plaintext; after that a forgotten password without a recovery key means the data cannot be recovered | When the header is published the same vault continues; without a header the vault is initialised again and a new key delivered; an existing key output file is left alone |
 | 3. Import, verify, delta | Steps 1 to 3 of "Migration of an existing directory". An empty directory (one holding only `.DS_Store` counts as empty) skips steps 3 to 5: it is registered `protected` and mounted directly | As in the migration table |
 | 4. Switch | Migration step 4; if new files appear in the directory before the mount, the command stops | As in the migration table |
-| 5. Mount and compare | Mounted in the same process (no second password); once the mount answers, every file is compared with the backup through the mount point by hash. **A mismatch**: unmount, rename the backup back into place, delete the vault made by this run and its registry entry (`mismatch`). **An unfinished comparison** (the mount not up within 30 s, a read error on the backup or the mount) is not a mismatch: the mount is taken down, the backup and the registry entry stay, and the command exits with `check_incomplete`. Changes written through the mount during the comparison may be discarded by a rollback, so programs using the directory must wait for protect to report completion | Rerun: it first checks that no other CrymoMount process holds the vault, clears a dead mount left behind (only CrymoMount's own), then mounts and compares again |
-| 6. Delete the backup | After a match the stage becomes `cleaning`, the plaintext backup is deleted (read-only directories in it get their owner write bit first), the stage becomes `protected`, and the process keeps serving the mount in the foreground until it is unmounted | Deleting the rest continues |
+| 5. Mount and compare | During the comparison the NFS server rejects mutations with `NFS3ERR_ROFS` and pauses idle work. Each file is read through the mount and checked against the backup and the imported hash. A mismatch or incomplete check brings down the mount and preserves the vault, cache, registry and backup | Rerun to compare again. A dead CrymoMount mount is cleared after checking for a live owner |
+| 6. Delete the backup | The comparison records the verified entries. The registry records the writer heads and enters `cleaning`. Cleanup checks the backup again, saves the cleaning phase and removes only matching entries. NFS writes become available after the registry records `protected` | Unlock and check the vault id, completeness and writer heads before continuing. A disagreement stops cleanup |
 
 On completion the output says that the backup was deleted but that deletion does not guarantee the plaintext is gone from the disk (see "The real boundary of the plaintext backup"), and recommends turning on FileVault, deleting local snapshots, and excluding or cleaning the original directory in backup and cloud sync tools.
 
-**Abandoning**: in the stages `creating`, `key_pending`, `publishing` and `migrating`, `crymomount unprotect <dir>` rolls back: the backup goes back into place (if the switch happened), the directory's original permission bits are restored, the vault made by this run and its derived files are deleted, the registry entry is removed, and `abandoned` is reported. From `cleaning` on there is no rollback, only a normal unprotect. Abandoning an initialisation that already has a header also verifies the password, the registered vault id, the object paths and the ownership of the ciphertext, and takes the local state lock and the directory lock before deleting anything.
+**Abandoning**. During initialisation (`creating`, `key_pending`, `publishing`) or an empty migration, `crymomount unprotect <dir>` removes the initial vault after checking its ownership. For a nonempty migration it requires the matching job, restores the original directory and permissions, and removes the registration. The `abandoned` event reports `retained_vault`. The vault and local state, including the write cache, remain available because either side can hold unique data. Keep them until the copies have been reconciled. From `cleaning` onward, unprotect finishes cleanup and exports the vault.
 
 ### Unprotect steps
 
@@ -366,18 +366,18 @@ Any unmet item stops the command before it starts and is reported:
 
 ### Steps
 
-Progress is written to `migrate.cbor` (`version` 2) in the work directory; an interrupted run continues from the saved point.
+The work directory holds `migrate.cbor` (version 1). It records the original directory and mount point device and inode numbers, the backup path, and verified entry identities, modes and modification times. Reopening a migration syncs its work directory before relying on a saved phase. Resuming cleanup also syncs the registry directory before removing backup entries. CrymoMount refuses to resume a job without the original directory identity because the current path may refer to a different directory.
 
 | Step | What it does | After an interruption |
 |---|---|---|
 | 1. Import | Directories are created by depth first; files go up in batches across directories (at most 1,000 files or 64 MiB per `put_files_at`), small files sharing blocks; then symbolic links are created; finally `set_attrs` writes the permission bits and modification times of files and directories in batches (links get only their time, directories deepest first). Relative paths and empty directories are kept; each file's size, modification time, mode and SHA-256 are recorded. A non-empty vault is refused at the start | Imported files are skipped and the rest continues; attributes are set again as a whole |
 | 2. Verify | Every file is read back from the vault and compared with the original by hash; links are compared by kind and target, directories by kind; mismatching modes and times are set again | Redone |
 | 3. Delta | In the same pass as the verification: files whose size, modification time or hash changed are imported and verified again; files, links and directories deleted from the original are deleted from the vault too (deepest first) | Redone |
-| 4. Switch | On the same file system the original directory is renamed to `<name>.crymo-backup-<seconds>` (atomic), and an empty mount point that is `0555` from the start is created in its place | From the state file: with the backup present and the mount point not mounted, either continue to the mount or roll back |
-| 5. Compare after mounting | Read through the mount point and compared with the backup item by item: hashes, link targets, modes and times | A mismatch rolls back automatically |
-| 6. Delete the backup | After a successful comparison the plaintext backup is deleted automatically | Deleting the rest continues |
+| 4. Switch | Rename the original exclusively to a sibling `<name>.crymo-backup-<random id>`, sync the parent, create an empty read-only mount point and sync the parent again | Resume against the recorded original directory identity. An ambiguous state stops the operation |
+| 5. Compare after mounting | Read through the mount point and compared with the backup item by item: hashes, link targets, modes and times | A mismatch preserves both copies |
+| 6. Delete the backup | The comparison records the verified entries. The registry records the writer heads and enters `cleaning`. Cleanup checks the backup again, saves the cleaning phase and removes only matching entries. NFS writes become available after the registry records `protected` | Unlock and check the vault id, completeness and writer heads before continuing. A disagreement stops cleanup |
 
-**Rollback** (`rollback`): only when the original location is an empty, unmounted directory, the backup is renamed back; once the backup was deleted in step 6 the rollback is refused.
+**Rollback**. Before cleanup, `rollback` restores the original directory with an exclusive rename. It can remove only the recorded empty, unmounted placeholder. A retry recognizes the original directory even if the job save failed after the rename. A missing or substituted original stops recovery.
 
 ### Special items
 
@@ -388,11 +388,13 @@ Progress is written to `migrate.cbor` (`version` 2) in the work directory; an in
 | Sockets, named pipes, device files | Not importable: listed and the command stops. They are not skipped, because protect deletes the plaintext backup at the end and a skipped item would be lost |
 | Unreadable files (permissions) | Stop; nothing is skipped silently |
 | Names | A name that is not UTF-8 stops the command; two names in one directory that differ only in normalisation form stop it at the preconditions (`name_clash`), and are checked again before import, verification and cleanup |
-| `.DS_Store` | Not imported |
+| `.DS_Store` | Regular Finder metadata files are omitted. A directory, symlink or other item with this name stops import |
 | Files starting with `._` | Imported as ordinary files |
 | Extended attributes | Not preserved; noted once at the start (`xattr`), not listed per file |
 
 ### The real boundary of the plaintext backup
+
+Keep the original directory and backup idle until protection finishes. CrymoMount checks for open files before import and cleanup, and refuses incomplete scans. It walks the backup through directory handles, checks regular file hashes and symlink targets, and removes directories only when empty. A scan cannot exclude a concurrent process opening or changing a file between the last check and removal. If cleanup stops, plaintext may remain in the backup.
 
 `protect` tells the user plainly on completion:
 
@@ -434,7 +436,7 @@ For an integrating application that runs `crymomount` as a child process. Two gl
 | `in_use` | Programs have files open in the directory (`items` lists the programs) |
 | `unsupported_items` | The directory holds items that cannot be imported (`items` lists the paths) |
 | `name_clash` | Names in one directory differ only in Unicode normalisation form (`items` lists the paths in pairs) |
-| `mismatch` | The comparison after mounting failed (rolled back) |
+| `mismatch` | Copies or recorded identities disagree. Preserve both copies and inspect the differences before resuming |
 | `check_incomplete` | The comparison after mounting did not finish: the mount is down, the backup and the registry entry remain; rerun protect to finish |
 | `cache_mismatch` | The write cache and this device's receipts disagree (the cache or the device state was restored from a backup, or the cache is damaged): see the boundary item under "Write cache" and `cache discard` |
 | `failed` | Anything else |

@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
@@ -18,6 +18,10 @@ use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{Fail, name, parent};
+
+#[cfg(test)]
+#[path = "migration_faults.rs"]
+mod faults;
 
 const JOB: &str = "migrate.cbor";
 /// Files per `put_files` call; a vault commit holds at most 1000 entries.
@@ -43,12 +47,42 @@ struct FileRec {
     mode: u16,
 }
 
-/// The job file's format: regular files, symlinks, permission bits and modification times.
-/// A job written by another version is refused.
 const JOB_VERSION: u32 = 1;
+type Identity = (u64, u64);
 
-#[derive(Serialize, Deserialize)]
+fn identity(path: &Path) -> Result<Option<Identity>, Fail> {
+    match fs::symlink_metadata(path) {
+        Ok(m) if m.is_dir() => Ok(Some((m.dev(), m.ino()))),
+        Ok(_) => Err(Fail::Mismatch),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn move_directory(from: &Path, to: &Path) -> Result<(), Fail> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)?;
+    #[cfg(test)]
+    faults::point("rename")?;
+    crate::sync_parent(to)
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Stamp {
+    id: Identity,
+    mode: u32,
+    modified: (i64, i64),
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 struct Job {
+    #[serde(default)]
+    original: Option<Identity>,
+    #[serde(default)]
+    placeholder: Option<Identity>,
+    #[serde(default)]
+    checked: Option<BTreeMap<String, Stamp>>,
+
     version: u32,
     phase: Phase,
     source: PathBuf,
@@ -80,13 +114,18 @@ impl Migrate {
     pub fn start(source: &Path, vault: &Path, work: &Path) -> Result<Migrate, Fail> {
         fs::create_dir_all(work)?;
         let path = work.join(JOB);
-        if path.exists() {
+        if path.try_exists()? {
             return Err(Fail::Bad("migration work directory is already in use"));
         }
+        let source = source.canonicalize()?;
+        let original = identity(&source)?.ok_or(Fail::Mismatch)?;
         let job = Job {
             version: JOB_VERSION,
+            original: Some(original),
+            placeholder: None,
+            checked: None,
             phase: Phase::Import,
-            source: source.canonicalize()?,
+            source,
             vault: vault.canonicalize()?,
             backup: None,
             files: BTreeMap::new(),
@@ -109,9 +148,17 @@ impl Migrate {
         if job.version != JOB_VERSION {
             return Err(Fail::Bad("migration state is from another version"));
         }
+        if job.original.is_none() {
+            return Err(Fail::Bad("migration state lacks the original directory identity"));
+        }
         if job.vault != vault.canonicalize()? {
             return Err(Fail::Bad("migration state belongs to another vault"));
         }
+        // A previous save may have renamed the job but failed to sync its
+        // directory. Retry the barrier before trusting any visible phase.
+        #[cfg(test)]
+        faults::point("reopen")?;
+        crate::sync_directory(work)?;
         Ok(Migrate { work: work.to_path_buf(), job })
     }
 
@@ -130,6 +177,9 @@ impl Migrate {
     ) -> Result<bool, Fail> {
         if self.job.phase != Phase::Import {
             return Ok(true);
+        }
+        if identity(&self.job.source)? != self.job.original {
+            return Err(Fail::Mismatch);
         }
         let found = scan(&self.job.source)?;
         found.importable()?;
@@ -252,6 +302,9 @@ impl Migrate {
         if self.job.phase != Phase::Import {
             return Ok(());
         }
+        if identity(&self.job.source)? != self.job.original {
+            return Err(Fail::Mismatch);
+        }
         let found = scan(&self.job.source)?;
         found.importable()?;
         // Times and modes that differ from the source (a file changed since its import, a
@@ -354,63 +407,97 @@ impl Migrate {
             self.job.dirs.remove(&path);
             self.save()?;
         }
-        self.job.phase = Phase::Verified;
-        self.save()
+        self.transition(|job| job.phase = Phase::Verified)
     }
 
-    /// Renames the source directory to `<name>.crymo-backup-<seconds>` beside it and creates
-    /// an empty, read-only (`0555`) directory at its path, the mount point. [`Fail::Bad`]
-    /// unless the job is verified; nothing happens once switched. The backup path is saved
-    /// before the rename, so a resume completes the same switch.
+    // Publish a phase only after its record is durable. Retrying a failed save
+    // on the same handle must still go through the same checks.
+    fn transition(&mut self, update: impl FnOnce(&mut Job)) -> Result<(), Fail> {
+        let previous = self.job.clone();
+        update(&mut self.job);
+        if let Err(error) = self.save() {
+            self.job = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Moves the verified source aside exclusively and installs an empty mount point.
     pub fn switch(&mut self) -> Result<(), Fail> {
-        if self.job.phase == Phase::Switched || self.job.phase == Phase::Cleaning {
-            return Ok(());
-        }
-        if self.job.phase != Phase::Verified && self.job.phase != Phase::Switching {
-            return Err(Fail::Bad("migration is not verified"));
-        }
-        if self.job.backup.is_none() {
+        if self.job.phase == Phase::Verified {
             let name = self
                 .job
                 .source
                 .file_name()
                 .and_then(|n| n.to_str())
                 .ok_or(Fail::Bad("source directory has no name"))?;
-            let secs = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let backup = self.job.source.with_file_name(format!("{name}.crymo-backup-{secs}"));
-            self.job.backup = Some(backup);
-            self.job.phase = Phase::Switching;
-            self.save()?;
+            let backup = self.job.source.with_file_name(format!("{name}.crymo-backup-{}", Id::random().encode()));
+            self.transition(|job| {
+                job.backup = Some(backup);
+                job.phase = Phase::Switching;
+            })?;
         }
-        let backup = self.job.backup.clone().ok_or(Fail::Bad("migration has no backup path"))?;
-        if self.job.source.exists() && !backup.exists() {
-            fs::rename(&self.job.source, &backup)?;
+        if !matches!(self.job.phase, Phase::Switching | Phase::Switched) {
+            return Err(Fail::Bad("migration is not verified"));
         }
-        if !self.job.source.exists() {
-            // Read-only from the start: nothing lands here before the mount covers it.
+        let source = &self.job.source;
+        let backup = self.job.backup.as_ref().ok_or(Fail::Mismatch)?;
+        if self.job.phase == Phase::Switching && identity(backup)?.is_none() && identity(source)? == self.job.original {
+            move_directory(source, backup)?;
+        }
+        if identity(backup)? != self.job.original {
+            return Err(Fail::Mismatch);
+        }
+        if self.job.phase == Phase::Switched {
+            if identity(source)? != self.job.placeholder || self.job.placeholder.is_none() {
+                return Err(Fail::Mismatch);
+            }
+            return Ok(());
+        }
+        if identity(source)?.is_none() {
             use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new().mode(0o555).create(&self.job.source)?;
+            fs::DirBuilder::new().mode(0o555).create(source)?;
         }
-        self.job.phase = Phase::Switched;
-        self.save()
+        if is_mount_point(source)?
+            || fs::read_dir(source)?.next().is_some()
+            || mode(&fs::metadata(source)?) & 0o222 != 0
+        {
+            return Err(Fail::Mismatch);
+        }
+        #[cfg(test)]
+        faults::point("source")?;
+        crate::sync_parent(source)?;
+        let placeholder = identity(source)?.ok_or(Fail::Mismatch)?;
+        self.transition(|job| {
+            job.placeholder = Some(placeholder);
+            job.phase = Phase::Switched;
+        })
     }
 
     /// Compares every file of the backup with the same path under the mounted directory.
     /// A difference is [`Fail::Mismatch`]; a read error (for example the mount went away)
     /// is returned as is, so the caller can tell the two apart.
-    pub fn verify_mount(&self) -> Result<(), Fail> {
+    pub fn verify_mount(&mut self) -> Result<(), Fail> {
         self.verify_mount_with(&mut |_, _| {})
     }
 
     /// [`Migrate::verify_mount`], reporting `(files compared, files)` as it goes.
-    pub fn verify_mount_with(&self, progress: &mut dyn FnMut(usize, usize)) -> Result<(), Fail> {
+    pub fn verify_mount_with(&mut self, progress: &mut dyn FnMut(usize, usize)) -> Result<(), Fail> {
         if self.job.phase != Phase::Switched {
             return Err(Fail::Bad("migration is not switched"));
         }
-        let backup = self.job.backup.as_ref().ok_or(Fail::Bad("migration has no backup path"))?;
+        if self.job.checked.is_some() {
+            self.transition(|job| job.checked = None)?;
+        }
+        let backup = self.job.backup.as_ref().ok_or(Fail::Mismatch)?;
+        if identity(backup)? != self.job.original {
+            return Err(Fail::Mismatch);
+        }
+        let checked = self.inspect_backup(false)?;
         let found = scan(backup)?;
         found.importable()?;
-        if found.files.len() != self.job.files.len()
+        if found.dirs.iter().cloned().collect::<BTreeSet<_>>() != self.job.dirs
+            || found.files.len() != self.job.files.len()
             || found.files.iter().any(|file| !self.job.files.contains_key(file))
             || found.links.len() != self.job.links.len()
             || found.links.iter().any(|link| !self.job.links.contains_key(link))
@@ -447,47 +534,88 @@ impl Migrate {
                 return Err(Fail::Mismatch);
             }
         }
-        Ok(())
+        self.transition(|job| job.checked = Some(checked))
     }
 
-    /// Deletes the plaintext backup after [`Migrate::verify_mount`] passed. Resumable.
+    /// Delete only entries that still match the successful mount comparison.
+    /// A partially cleaned tree may be resumed, never rolled back.
     pub fn discard_backup(&mut self) -> Result<(), Fail> {
-        if self.job.phase != Phase::Switched && self.job.phase != Phase::Cleaning {
-            return Err(Fail::Bad("migration is not switched"));
+        if !matches!(self.job.phase, Phase::Switched | Phase::Cleaning) || self.job.checked.is_none() {
+            return Err(Fail::Bad("backup has no completed mount comparison"));
         }
+        // An interrupted cleanup runs with the mount down. Only the recorded
+        // placeholder may stand in for the verified mount on a retry.
+        if !is_mount_point(&self.job.source)?
+            && (self.job.placeholder.is_none() || identity(&self.job.source)? != self.job.placeholder)
+        {
+            return Err(Fail::Mismatch);
+        }
+        let backup = self.job.backup.clone().ok_or(Fail::Mismatch)?;
+        if self.job.phase == Phase::Cleaning && identity(&backup)?.is_none() {
+            return crate::sync_parent(&backup);
+        }
+        if identity(&backup)? != self.job.original {
+            return Err(Fail::Mismatch);
+        }
+        let open = crate::open_files(&backup)?;
+        if !open.is_empty() {
+            return Err(Fail::InUse(open));
+        }
+        self.inspect_backup(false)?;
         if self.job.phase == Phase::Switched {
-            self.job.phase = Phase::Cleaning;
-            self.save()?;
+            self.transition(|job| job.phase = Phase::Cleaning)?;
         }
-        if let Some(backup) = &self.job.backup {
-            crate::remove_tree(backup)?;
+        self.inspect_backup(true)?;
+        if identity(&backup)? != self.job.original {
+            return Err(Fail::Mismatch);
         }
-        Ok(())
+        fs::remove_dir(&backup)?;
+        #[cfg(test)]
+        faults::point("removed")?;
+        crate::sync_parent(&backup)
     }
 
-    /// Puts the backup back where the source directory was. Refuses a mounted or non-empty path.
+    /// Restore only the recorded original directory. A retry after the rename
+    /// recognizes it even if the final job save failed.
     pub fn rollback(&mut self) -> Result<(), Fail> {
         if self.job.phase == Phase::Cleaning {
-            return Err(Fail::Bad("the backup was already deleted after the mount was verified"));
+            return Err(Fail::Bad("backup cleanup has started"));
         }
-        let Some(backup) = self.job.backup.clone() else {
-            return Ok(());
-        };
-        if is_mount_point(&self.job.source)? {
+        let source = &self.job.source;
+        if is_mount_point(source)? {
             return Err(Fail::Bad("unmount before rolling back"));
         }
-        if self.job.source.exists() {
-            if fs::read_dir(&self.job.source)?.next().is_some() {
-                return Err(Fail::Bad("mount point is not empty"));
+        if let Some(backup) = &self.job.backup
+            && let Some(id) = identity(backup)?
+        {
+            if Some(id) != self.job.original {
+                return Err(Fail::Mismatch);
             }
-            fs::remove_dir(&self.job.source)?;
+            if let Some(id) = identity(source)? {
+                if self.job.placeholder != Some(id) {
+                    return Err(Fail::Mismatch);
+                }
+                fs::remove_dir(source)?;
+                #[cfg(test)]
+                faults::point("placeholder_removed")?;
+            }
+            move_directory(backup, source)?;
         }
-        if backup.exists() {
-            fs::rename(&backup, &self.job.source)?;
+        if identity(source)? != self.job.original {
+            return Err(Fail::Mismatch);
         }
-        self.job.phase = Phase::Verified;
-        self.job.backup = None;
-        self.save()
+        #[cfg(test)]
+        faults::point("source")?;
+        crate::sync_parent(source)?;
+        if self.job.backup.is_none() {
+            return Ok(());
+        }
+        self.transition(|job| {
+            job.phase = Phase::Verified;
+            job.backup = None;
+            job.placeholder = None;
+            job.checked = None;
+        })
     }
 
     /// The source directory's canonical path: after [`Migrate::switch`], the empty directory
@@ -550,10 +678,14 @@ impl Migrate {
             let mut file = File::options().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
             ciborium::into_writer(&self.job, &mut file)
                 .map_err(|_| Fail::Bad("migration state could not be written"))?;
+            #[cfg(test)]
+            faults::point("temporary")?;
             file.sync_all()?;
         }
         fs::rename(temporary, path)?;
         // The rename is durable only once the directory is.
+        #[cfg(test)]
+        faults::point("job")?;
         File::open(&self.work)?.sync_all()?;
         Ok(())
     }
@@ -649,10 +781,14 @@ fn scan(root: &Path) -> Result<Scan, Fail> {
             }
             // Finder's .DS_Store never enters the vault (see `clean`); AppleDouble sidecars
             // (`._name`) carry extended attributes and are imported with their files.
-            if name == ".DS_Store" {
+            if name == ".DS_Store" && entry.file_type()?.is_file() {
                 continue;
             }
             let relative = if relative.is_empty() { name.to_string() } else { format!("{relative}/{name}") };
+            if name == ".DS_Store" {
+                found.specials.push(relative);
+                continue;
+            }
             if let Some(first) = clash(&mut seen, name, &relative) {
                 found.clashes.extend([first, relative]);
                 continue;
@@ -754,4 +890,176 @@ pub fn is_mount_point(path: &Path) -> Result<bool, Fail> {
     let here = rustix::fs::stat(path).map_err(std::io::Error::from)?;
     let above = rustix::fs::stat(parent).map_err(std::io::Error::from)?;
     Ok(here.st_dev != above.st_dev)
+}
+
+// Walk from a pinned directory. Never follow a substituted parent or recursively
+// remove a directory just because it has the expected name.
+impl Migrate {
+    fn inspect_backup(&self, delete: bool) -> Result<BTreeMap<String, Stamp>, Fail> {
+        let path = self.job.backup.as_ref().ok_or(Fail::Mismatch)?;
+        let root = File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path)?;
+        let meta = root.metadata()?;
+        if Some((meta.dev(), meta.ino())) != self.job.original {
+            return Err(Fail::Mismatch);
+        }
+        let mut seen = BTreeMap::new();
+        self.walk_backup(&root, "", delete, &mut seen)?;
+        if self.job.phase != Phase::Cleaning
+            && (self
+                .job
+                .files
+                .keys()
+                .chain(self.job.links.keys())
+                .chain(&self.job.dirs)
+                .any(|name| !seen.contains_key(name))
+                || self.job.checked.as_ref().is_some_and(|old| old != &seen))
+        {
+            return Err(Fail::Mismatch);
+        }
+        Ok(seen)
+    }
+
+    fn walk_backup(
+        &self,
+        dir: &File,
+        prefix: &str,
+        delete: bool,
+        seen: &mut BTreeMap<String, Stamp>,
+    ) -> Result<(), Fail> {
+        use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, readlinkat, statat, unlinkat};
+        if delete {
+            let mut permissions = dir.metadata()?.permissions();
+            if permissions.mode() & 0o700 != 0o700 {
+                permissions.set_mode(permissions.mode() | 0o700);
+                dir.set_permissions(permissions)?;
+            }
+        }
+        for item in Dir::read_from(dir)? {
+            let item = item?;
+            let name = item.file_name().to_str().map_err(|_| Fail::Mismatch)?;
+            if matches!(name, "." | "..") {
+                continue;
+            }
+            let path = crate::join(prefix, name);
+            let stat = || statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
+            let m = stat()?;
+            let kind = FileType::from_raw_mode(m.st_mode);
+            let stamp = Stamp {
+                id: (m.st_dev as u64, m.st_ino),
+                mode: u32::from(m.st_mode),
+                modified: (m.st_mtime, m.st_mtime_nsec),
+            };
+            if let Some(old) = &self.job.checked {
+                let expected = old.get(&path).ok_or(Fail::Mismatch)?;
+                if expected.id != stamp.id
+                    || (expected != &stamp && !(kind == FileType::Directory && self.job.phase == Phase::Cleaning))
+                {
+                    return Err(Fail::Mismatch);
+                }
+            }
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+            match kind {
+                FileType::Directory if self.job.dirs.contains(&path) => {
+                    let child = File::from(openat(dir, name, flags | OFlags::DIRECTORY, Mode::empty())?);
+                    let meta = child.metadata()?;
+                    if (meta.dev(), meta.ino()) != stamp.id {
+                        return Err(Fail::Mismatch);
+                    }
+                    self.walk_backup(&child, &path, delete, seen)?;
+                }
+                FileType::RegularFile if name == ".DS_Store" => {}
+                FileType::RegularFile => {
+                    let rec = self.job.files.get(&path).ok_or(Fail::Mismatch)?;
+                    if self.job.checked.is_some() {
+                        let mut file = File::from(openat(dir, name, flags, Mode::empty())?);
+                        let meta = file.metadata()?;
+                        if !meta.is_file()
+                            || (meta.dev(), meta.ino()) != stamp.id
+                            || meta.len() != rec.size
+                            || sha256_reader(&mut file)? != rec.hash
+                        {
+                            return Err(Fail::Mismatch);
+                        }
+                    }
+                }
+                FileType::Symlink => {
+                    if readlinkat(dir, name, Vec::new())?.as_bytes()
+                        != self.job.links.get(&path).ok_or(Fail::Mismatch)?.as_bytes()
+                    {
+                        return Err(Fail::Mismatch);
+                    }
+                }
+                _ => return Err(Fail::Mismatch),
+            }
+            if delete {
+                #[cfg(test)]
+                faults::point("pre_unlink")?;
+                let after = stat()?;
+                if (after.st_dev, after.st_ino) != (m.st_dev, m.st_ino)
+                    || (kind != FileType::Directory
+                        && (after.st_mtime, after.st_mtime_nsec, after.st_size)
+                            != (m.st_mtime, m.st_mtime_nsec, m.st_size))
+                {
+                    return Err(Fail::Mismatch);
+                }
+                unlinkat(dir, name, if kind == FileType::Directory { AtFlags::REMOVEDIR } else { AtFlags::empty() })?;
+                #[cfg(test)]
+                faults::point("unlinked")?;
+            }
+            seen.insert(path, stamp);
+        }
+        if delete {
+            #[cfg(test)]
+            faults::point("directory")?;
+            dir.sync_all()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::{fake_mount, with_switched_backup};
+
+    #[test]
+    fn cleanup_resumes_only_with_verified_entries() {
+        with_switched_backup(|job, source, backup, work, vault| {
+            fake_mount(backup, source);
+            job.verify_mount().unwrap();
+            job.transition(|job| job.phase = Phase::Cleaning).unwrap();
+            fs::remove_file(backup.join("original")).unwrap();
+            fs::write(backup.join("new"), b"new").unwrap();
+            let mut reopened = Migrate::open(work, vault).unwrap();
+            assert!(reopened.discard_backup().is_err());
+            assert_eq!(fs::read(backup.join("new")).unwrap(), b"new");
+            fs::remove_file(backup.join("new")).unwrap();
+            reopened.discard_backup().unwrap();
+            assert!(!backup.exists());
+        });
+    }
+
+    #[test]
+    fn resumed_cleanup_refuses_a_substitute_mount_point() {
+        with_switched_backup(|job, source, backup, work, vault| {
+            fake_mount(backup, source);
+            job.verify_mount().unwrap();
+            job.transition(|job| job.phase = Phase::Cleaning).unwrap();
+            fs::rename(source, source.with_extension("saved")).unwrap();
+            fs::create_dir(source).unwrap();
+            assert!(matches!(Migrate::open(work, vault).unwrap().discard_backup(), Err(Fail::Mismatch)));
+            assert_eq!(fs::read(backup.join("original")).unwrap(), b"one");
+        });
+    }
+
+    #[test]
+    fn missing_original_identity_cannot_authorize_deletion() {
+        with_switched_backup(|job, _, backup, work, vault| {
+            assert_eq!(job.job.version, 1);
+            job.job.original = None;
+            job.save().unwrap();
+            assert!(Migrate::open(work, vault).is_err());
+            assert!(backup.join("original").exists());
+        });
+    }
 }

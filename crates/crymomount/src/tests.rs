@@ -360,7 +360,7 @@ fn ds_store_lives_in_the_mount_only() {
     assert!(session.list("d").unwrap().is_empty());
 }
 
-fn fresh_vault() -> (Vault, Arc<MemStore>) {
+pub(super) fn fresh_vault() -> (Vault, Arc<MemStore>) {
     let store = Arc::new(MemStore::new(clock()));
     let (vault, _) = Vault::prepare_create(store.clone(), PASSWORD, config())
         .unwrap()
@@ -428,7 +428,7 @@ fn finder_metadata_is_left_out_of_the_import() {
 
 /// Stands in for the mount: copies the backup into the empty mount point, with symlinks,
 /// modes and modification times.
-fn fake_mount(backup: &std::path::Path, target: &std::path::Path) {
+pub(super) fn fake_mount(backup: &std::path::Path, target: &std::path::Path) {
     // The switched mount point is read-only; the real mount covers it, this copy cannot.
     fs::set_permissions(target, fs::Permissions::from_mode(0o755)).unwrap();
     for entry in fs::read_dir(backup).unwrap() {
@@ -3633,4 +3633,142 @@ fn missing_snapshot_requires_a_trusted_empty_receipt_before_cleaning_remnants() 
     assert!(!data.exists());
     assert!(!journal.exists());
     assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+}
+
+pub(super) fn with_switched_backup(
+    run: impl FnOnce(&mut Migrate, &std::path::Path, &std::path::Path, &std::path::Path, &std::path::Path),
+) {
+    let root = tempfile::tempdir().unwrap();
+    let p = root.path();
+    let s = p.join("data");
+    let v = p.join("vault");
+    let w = p.join("work");
+    fs::create_dir(&s).unwrap();
+    fs::create_dir(&v).unwrap();
+    fs::write(s.join("original"), b"one").unwrap();
+    let (mut vault, _) = fresh_vault();
+    let mut j = Migrate::start(&s, &v, &w).unwrap();
+    assert!(j.import(&mut vault, None).unwrap());
+    j.verify(&mut vault).unwrap();
+    j.switch().unwrap();
+    run(&mut j, &s, &find_backup(p), &w, &v);
+}
+
+#[test]
+fn cleanup_requires_a_successful_mount_comparison() {
+    with_switched_backup(|j, _, b, _, _| {
+        assert!(j.discard_backup().is_err() && b.exists());
+    });
+}
+
+#[test]
+fn late_changes_stop_cleanup_before_deleting_any_file() {
+    with_switched_backup(|j, s, b, _, _| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        fs::write(b.join("late"), b"new").unwrap();
+        fs::write(b.join("original"), b"two").unwrap();
+        assert!(j.discard_backup().is_err());
+        assert!(b.join("late").exists() && b.join("original").exists());
+    });
+}
+
+#[test]
+fn cleanup_refuses_a_replaced_backup() {
+    with_switched_backup(|j, s, b, w, v| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        fs::rename(b, b.with_extension("moved")).unwrap();
+        fs::create_dir(b).unwrap();
+        fs::write(b.join("other"), b"new").unwrap();
+        assert!(Migrate::open(w, v).unwrap().discard_backup().is_err());
+        assert!(b.join("other").exists());
+    });
+}
+
+#[test]
+fn repeating_cleanup_preserves_a_reused_path() {
+    with_switched_backup(|j, s, b, w, v| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        j.discard_backup().unwrap();
+        fs::create_dir(b).unwrap();
+        fs::write(b.join("other"), b"new").unwrap();
+        assert!(Migrate::open(w, v).unwrap().discard_backup().is_err());
+        assert!(b.join("other").exists());
+    });
+}
+
+#[test]
+fn missing_backup_preserves_the_mount_point() {
+    with_switched_backup(|j, s, b, _, _| {
+        fs::rename(b, b.with_extension("moved")).unwrap();
+        let result = j.rollback();
+        assert!(result.is_err() && s.is_dir());
+    });
+}
+
+#[test]
+fn rollback_refuses_a_replaced_backup() {
+    with_switched_backup(|j, s, b, _, _| {
+        fs::rename(b, b.with_extension("moved")).unwrap();
+        fs::create_dir(b).unwrap();
+        fs::write(b.join("other"), b"new").unwrap();
+        assert!(j.rollback().is_err() && !s.join("other").exists());
+    });
+}
+
+#[test]
+fn failed_open_file_scan_is_not_an_empty_selection() {
+    let root = tempfile::tempdir().unwrap();
+    assert!(super::open_files(&root.path().join("absent")).is_err());
+}
+
+#[test]
+fn rollback_recognizes_a_restored_source_after_a_failed_save() {
+    with_switched_backup(|j, s, b, w, v| {
+        let tmp = w.join("migrate.cbor.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(j.rollback().is_err());
+        assert!(!b.exists());
+        assert_eq!(fs::read(s.join("original")).unwrap(), b"one");
+        fs::remove_dir(tmp).unwrap();
+        assert!(Migrate::open(w, v).unwrap().rollback().is_ok(), "already restored, retry refused");
+    });
+}
+
+#[test]
+fn cleanup_retries_the_failed_phase_save_on_the_same_handle() {
+    with_switched_backup(|j, s, b, w, _| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        let tmp = w.join("migrate.cbor.tmp");
+        fs::create_dir(&tmp).unwrap();
+        assert!(j.discard_backup().is_err());
+        assert!(b.exists());
+        assert!(j.discard_backup().is_err() && b.exists(), "retry on same handle deleted before Cleaning was saved");
+    });
+}
+
+#[test]
+fn reopening_does_not_bypass_a_failed_phase_save() {
+    with_switched_backup(|j, s, b, w, v| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        fs::create_dir(w.join("migrate.cbor.tmp")).unwrap();
+        assert!(j.discard_backup().is_err());
+        assert!(b.exists());
+        assert!(Migrate::open(w, v).unwrap().discard_backup().is_err() && b.exists());
+    });
+}
+
+#[test]
+fn finished_cleanup_is_idempotent() {
+    with_switched_backup(|j, s, b, w, v| {
+        fake_mount(b, s);
+        j.verify_mount().unwrap();
+        j.discard_backup().unwrap();
+        assert!(!b.exists());
+        assert!(Migrate::open(w, v).unwrap().discard_backup().is_ok());
+    });
 }

@@ -6,6 +6,17 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- CrymoMount retries directory syncs before resuming migration and backup cleanup after an interrupted save.
+- CrymoMount refuses writes during migration checks and preserves both copies when they disagree.
+- CrymoMount verifies backup identity and contents before cleanup and retains the vault when abandoning a nonempty migration.
+- CrymoMount refuses incomplete open-file scans and non-regular items named `.DS_Store` during import.
+
+### Changed
+
+- `Migrate::verify_mount` and `verify_mount_with` take a mutable receiver to persist the verified backup entries.
+
 ## [0.3.2] - 2026-12-10
 
 ### Added

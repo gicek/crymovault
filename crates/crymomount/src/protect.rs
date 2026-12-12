@@ -142,8 +142,8 @@ pub struct Entry {
     /// Where unprotect stages the export before moving it into place; `None` when no export
     /// is under way.
     pub export: Option<PathBuf>,
-    /// The writer heads ([`Session::writer_heads`]) the staged export was taken from: a
-    /// resume refuses to install the export when the vault has moved on.
+    /// Writer heads during backup cleanup or staged export. A changed view
+    /// prevents the interrupted operation from resuming against another revision.
     #[serde(default)]
     pub export_heads: Option<Vec<(crymovault::Id, crymovault::PageRef)>>,
     /// Identity of a local vault to be retired once the final export is durable.
@@ -351,9 +351,14 @@ pub fn open_files(dir: &Path) -> Result<Vec<String>, Fail> {
         .arg("-Fpcn")
         .arg("+D")
         .arg(dir)
-        .stderr(std::process::Stdio::null())
         .output()
         .map_err(|_| Fail::Bad("cannot check for open files (lsof)"))?;
+    // lsof exits 1 for an empty selection as well as for scan errors.
+    if !output.stderr.is_empty()
+        || !(output.status.success() || output.status.code() == Some(1) && output.stdout.is_empty())
+    {
+        return Err(Fail::Bad("open-file scan incomplete (lsof)"));
+    }
     let me = std::process::id().to_string();
     let mut found = Vec::new();
     let (mut pid, mut command) = (String::new(), String::new());
@@ -369,8 +374,8 @@ pub fn open_files(dir: &Path) -> Result<Vec<String>, Fail> {
     Ok(found)
 }
 
-/// Deletes a directory tree this program made or is allowed to delete whole (a plaintext
-/// backup, an export, a vault directory). Directories inside it that lost their owner write
+/// Deletes a directory tree the caller owns in full. Migration backups require
+/// checked, per-entry cleanup instead. Directories inside it that lost their owner write
 /// bit (a source tree with `0555` directories) get it back first, so `remove_dir_all` does not
 /// stop halfway and leave protect or unprotect stuck. A symlink is removed, not followed. The
 /// error names the tree's top and how much is left, not the item that refused.
@@ -812,7 +817,8 @@ fn set_mtime(path: &Path, mtime_ms: i64) -> Result<(), Fail> {
 /// True when the directory holds anything other than a Finder `.DS_Store`.
 pub fn nonempty(path: &Path) -> Result<bool, Fail> {
     for item in fs::read_dir(path)? {
-        if item?.file_name() != ".DS_Store" {
+        let item = item?;
+        if item.file_name() != ".DS_Store" || !item.file_type()?.is_file() {
             return Ok(true);
         }
     }

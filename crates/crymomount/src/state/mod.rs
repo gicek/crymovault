@@ -126,6 +126,7 @@ fn anchor_error(error: Error) -> Fail {
 /// `""` is the root. Errors of the path-based methods are [`Fail::Os`] with the POSIX number
 /// the client gets, unless the vault or the cache fails underneath.
 pub struct Session {
+    verifying: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub(super) vault: Vault,
     pub(super) tree: Tree,
     cache_dir: PathBuf,
@@ -181,6 +182,18 @@ pub fn idle_pause(busy: bool, took: std::time::Duration) -> std::time::Duration 
 }
 
 impl Session {
+    pub(crate) fn migration_in_progress(&self) -> bool {
+        self.verifying.as_ref().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// Refuse NFS mutations while the initial protect comparison is running.
+    /// Store false only after the protected registry entry is durable.
+    pub fn guard_migration(&mut self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        self.verifying = Some(flag.clone());
+        flag
+    }
+
     fn resume_batch(&mut self) -> Result<(), Fail> {
         if !self.tree.pending_batch.is_empty() || !self.tree.stranded_streams.is_empty() {
             self.vault.refresh()?;
@@ -332,6 +345,7 @@ impl Session {
             }
         };
         Ok(Session {
+            verifying: None,
             vault,
             tree,
             cache_dir,

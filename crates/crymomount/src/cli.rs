@@ -319,11 +319,52 @@ fn cache_discard(dir: &Path, yes: bool) -> Result<(), Fail> {
     Ok(())
 }
 
+fn begin_migration(home: &Home, target: &Path, entry: &mut Entry) -> Result<(), Fail> {
+    if !entry.empty {
+        let id = entry.vault_id.as_deref().ok_or(Fail::Mismatch)?;
+        let work = home.work(crymomount::checked_id(id)?);
+        if !work.join("migrate.cbor").try_exists()? {
+            Migrate::start(target, &entry.vault, &work)?;
+        }
+    }
+    entry.stage = Stage::Migrating;
+    Ok(())
+}
+
+fn migration(home: &Home, target: &Path, entry: &Entry) -> Result<Migrate, Fail> {
+    let id = crymomount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Mismatch)?)?;
+    let job = Migrate::open(&home.work(id), &entry.vault)?;
+    if job.mount_point() != target {
+        return Err(Fail::Mismatch);
+    }
+    Ok(job)
+}
+
+fn finish_cleanup(home: &Home, target: &Path, entry: &mut Entry, vault: &Vault) -> Result<(), Fail> {
+    if !vault.is_complete() || entry.export_heads.as_ref() != Some(&vault.writer_heads()) {
+        return Err(Fail::Mismatch);
+    }
+    if is_mount_point(target)? || nonempty(target)? {
+        return Err(Fail::Mismatch);
+    }
+    // The registry rename may have survived a failed directory sync.
+    sync_directory(&home.state_dir())?;
+    migration(home, target, entry)?.discard_backup()?;
+    entry.export_heads = None;
+    entry.stage = Stage::Protected;
+    Registry::set(home, target, entry)
+}
+
 fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path>) -> Result<(), Fail> {
     let home = Home::from_env();
-    let target = dir.canonicalize().map_err(|_| Fail::Bad("the directory does not exist"))?;
+    let target = resolved(dir);
     let _held = hold(&home, &target)?;
     let registered = Registry::get(&home, &target)?;
+    if !target.try_exists()?
+        && !registered.as_ref().is_some_and(|entry| entry.stage == Stage::Migrating && !entry.empty)
+    {
+        return Err(Fail::Bad("the directory does not exist"));
+    }
     let resuming = registered.is_some();
     let mut entry = match registered {
         Some(entry) if entry.stage == Stage::Protected => {
@@ -358,7 +399,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
 
     if entry.stage == Stage::Publishing {
         if metadata_if_present(&entry.vault.join(crymovault::header::FILE_NAME))?.is_some() {
-            entry.stage = Stage::Migrating;
+            begin_migration(&home, &target, &mut entry)?;
         } else {
             entry.stage = Stage::KeyPending;
         }
@@ -438,7 +479,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
         entry.stage = Stage::Publishing;
         Registry::set(&home, &target, &entry)?;
         prepared.publish(Arc::new(SystemClock), file, device)?;
-        entry.stage = Stage::Migrating;
+        begin_migration(&home, &target, &mut entry)?;
         Registry::set(&home, &target, &entry)?;
         password
     } else {
@@ -458,7 +499,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
                 ));
             }
         }
-        if entry.stage == Stage::Migrating && !entry.empty {
+        if entry.stage == Stage::Migrating && !entry.empty && target.try_exists()? {
             check_open(&target)?;
         }
         password()?
@@ -469,7 +510,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
     let vault = open_vault(&entry.vault, Some(home.state(&id)), entry.not_synced, &password);
     password.zeroize();
     let mut vault = vault?.0;
-    if vault.vault_id().encode() != id {
+    if vault.vault_id().encode() != id || !vault.is_complete() {
         return Err(Fail::Mismatch);
     }
     let cache = home.cache(&id);
@@ -493,12 +534,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
             serve(Session::new(vault, cache)?, &target)
         }
         Stage::Migrating => {
-            let work = home.work(&id);
-            let mut job = if work.join("migrate.cbor").exists() {
-                Migrate::open(&work, &entry.vault)?
-            } else {
-                Migrate::start(&target, &entry.vault, &work)?
-            };
+            let mut job = migration(&home, &target, &entry)?;
             stage("importing", &format!("importing {} …", target.display()));
             while !job.import_with(&mut vault, None, &mut progress("importing"))? {}
             stage("verifying", "verifying …");
@@ -515,10 +551,7 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
             serve_and_check(&home, &target, entry, job, Session::new(vault, cache)?)
         }
         Stage::Cleaning => {
-            let mut job = Migrate::open(&home.work(&id), &entry.vault)?;
-            job.discard_backup()?;
-            entry.stage = Stage::Protected;
-            Registry::set(&home, &target, &entry)?;
+            finish_cleanup(&home, &target, &mut entry, &vault)?;
             guard(&target)?;
             if nonempty(&target)? {
                 return Err(Fail::Bad(
@@ -532,46 +565,33 @@ fn protect(cli: &Cli, dir: &Path, vault_at: Option<&Path>, key_out: Option<&Path
     }
 }
 
-/// Mounts the migrated directory and, once it is up, compares it with the backup. A match
-/// deletes the backup; a difference unmounts and puts everything back.
-fn serve_and_check(home: &Home, target: &Path, entry: Entry, job: Migrate, session: Session) -> Result<(), Fail> {
+/// Keep NFS read-only until the verified migration is durable. A mismatch
+/// identifies neither side as disposable, including a replayed write cache.
+fn serve_and_check(
+    home: &Home,
+    target: &Path,
+    mut entry: Entry,
+    mut job: Migrate,
+    mut session: Session,
+) -> Result<(), Fail> {
     THREADS_STARTED.store(true, Ordering::Relaxed);
     let stop = Arc::new(AtomicBool::new(false));
+    let verifying = session.guard_migration();
+    entry.export_heads = Some(session.writer_heads());
     let checker = {
-        let (home, target, stop, mut entry, mut job) =
-            (home.clone(), target.to_path_buf(), stop.clone(), entry.clone(), job);
+        let (home, target, stop) = (home.clone(), target.to_path_buf(), stop.clone());
         std::thread::spawn(move || {
-            let result = check_mount(&home, &target, &stop, &mut entry, &mut job);
-            // A mount nobody checked must not stay up: programs would write into it, and
-            // the next protect would compare the backup against those writes and roll
-            // everything back. Mismatch and an unfinished check both bring it down.
-            if result.is_err() {
+            let result = check_mount(&home, &target, &stop, &mut entry, &mut job, &verifying);
+            if result.is_err() && is_own_mount(&target).unwrap_or(false) {
                 unmount(&target);
             }
-            (job, result)
+            result
         })
     };
-    let verifier = session.object_verifier();
     let served = serve(session, target);
     stop.store(true, Ordering::Relaxed);
-    let (mut job, checked) = checker.join().map_err(|_| Fail::Bad("the mount check stopped unexpectedly"))?;
-    match checked {
-        Ok(()) => served,
-        Err(Fail::Mismatch) => {
-            job.rollback()?;
-            discard(home, &entry, Some(&verifier))?;
-            Registry::remove(home, target)?;
-            Err(Fail::Bad(
-                "the mounted copy did not match the original; the directory was restored and the new vault deleted",
-            ))
-        }
-        Err(_) => {
-            // The backup and the registry entry stay as they are; nothing was written
-            // through the mount, so the next protect compares and finishes.
-            served?;
-            Err(Fail::CheckIncomplete)
-        }
-    }
+    checker.join().map_err(|_| Fail::Bad("the mount check stopped unexpectedly"))??;
+    served
 }
 
 fn check_mount(
@@ -580,6 +600,7 @@ fn check_mount(
     stop: &AtomicBool,
     entry: &mut Entry,
     job: &mut Migrate,
+    verifying: &AtomicBool,
 ) -> Result<(), Fail> {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !is_mount_point(target)? {
@@ -605,12 +626,17 @@ fn check_mount(
         },
         _ => {}
     }
+    if stop.load(Ordering::Acquire) || !is_own_mount(target)? {
+        return Err(Fail::CheckIncomplete);
+    }
     entry.stage = Stage::Cleaning;
     Registry::set(home, target, entry)?;
     stage("cleaning", "deleting the plaintext copy …");
     job.discard_backup()?;
+    entry.export_heads = None;
     entry.stage = Stage::Protected;
     Registry::set(home, target, entry)?;
+    verifying.store(false, Ordering::Release);
     finished(target);
     Ok(())
 }
@@ -636,13 +662,17 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
         ));
     }
     match entry.stage {
+        Stage::Migrating if !entry.empty => {
+            let mut job = migration(&home, &target, &entry)?;
+            job.rollback()?;
+            unguard(&target, entry.dir_mode)?;
+            Registry::remove(&home, &target)?;
+            let path = entry.vault.display().to_string();
+            event("abandoned", &[("dir", V::S(&target.display().to_string())), ("retained_vault", V::S(&path))]);
+            say(&format!("restored the directory; kept the vault at {path} and its local state"));
+            return Ok(());
+        }
         Stage::Creating | Stage::KeyPending | Stage::Publishing | Stage::Migrating => {
-            if let Some(id) = &entry.vault_id {
-                let work = home.work(id);
-                if work.join("migrate.cbor").exists() {
-                    Migrate::open(&work, &entry.vault)?.rollback()?;
-                }
-            }
             unguard(&target, entry.dir_mode)?;
             let verifier = cleanup_verifier(&entry.vault, &LocalStore::new(&entry.vault), || {
                 password_with("Password of the vault the interrupted protect made: ")
@@ -653,15 +683,7 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
             say(&format!("abandoned protect; {} is as it was", target.display()));
             return Ok(());
         }
-        Stage::Cleaning => {
-            // The mount matched and the backup was being deleted: the vault holds everything.
-            // Finish deleting the backup, then export like a protected directory.
-            let id = entry.vault_id.clone().ok_or(Fail::Bad("the registry entry has no vault"))?;
-            Migrate::open(&home.work(&id), &entry.vault)?.discard_backup()?;
-            entry.stage = Stage::Protected;
-            Registry::set(&home, &target, &entry)?;
-        }
-        Stage::Protected | Stage::Exporting | Stage::Swapped => {}
+        Stage::Cleaning | Stage::Protected | Stage::Exporting | Stage::Swapped => {}
     }
     use std::os::unix::fs::MetadataExt;
     let id = crymomount::checked_id(entry.vault_id.as_deref().ok_or(Fail::Mismatch)?)?.to_owned();
@@ -707,6 +729,9 @@ fn unprotect(dir: &Path) -> Result<(), Fail> {
     drop(password);
     if vault.vault_id().encode() != id || !vault.is_complete() {
         return Err(Fail::Bad("cannot export an incomplete or different vault"));
+    }
+    if entry.stage == Stage::Cleaning {
+        finish_cleanup(&home, &target, &mut entry, &vault)?;
     }
     separate(&home.cache(&id), &home.state(&id))?;
     let mut session = Session::new(vault, home.cache(&id))?;
@@ -901,7 +926,10 @@ fn mount(cli: &Cli, mountpoint: &Path) -> Result<(), Fail> {
 }
 
 fn migrate(cli: &Cli, source: &Path, work: &Path) -> Result<(), Fail> {
-    if !source.is_dir() {
+    let existing = work.join("migrate.cbor").try_exists()?;
+    if source.try_exists()? {
+        check_open(source)?;
+    } else if !existing {
         return Err(Fail::Bad("source directory does not exist"));
     }
     let vault_dir = plain_vault(cli);
@@ -909,8 +937,12 @@ fn migrate(cli: &Cli, source: &Path, work: &Path) -> Result<(), Fail> {
     let opened = open_vault(&vault_dir, cli.state.clone(), cli.not_synced, &password);
     password.zeroize();
     let mut vault = opened?.0;
-    let mut job = if work.join("migrate.cbor").exists() {
-        Migrate::open(work, &vault_dir)?
+    let mut job = if existing {
+        let job = Migrate::open(work, &vault_dir)?;
+        if job.mount_point() != resolved(source) {
+            return Err(Fail::Mismatch);
+        }
+        job
     } else {
         Migrate::start(source, &vault_dir, work)?
     };
