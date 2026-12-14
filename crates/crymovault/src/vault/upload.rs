@@ -243,7 +243,38 @@ fn write_thumbnail(
     Ok(clean.placed(block::join(segments)))
 }
 
+// An opaque comparison token for the exact layout and image seen by the caller.
+fn thumbnail_revision(entry: Id, content: &Content) -> Option<[u8; 32]> {
+    let mut bytes = meta::version_node(entry, content).0.to_vec();
+    bytes.extend(content.thumbnail.as_ref()?.order_key());
+    Some(crate::crypto::sha256(&bytes))
+}
+
+struct ThumbnailJob {
+    item: usize,
+    entry: Id,
+    base: Versions,
+    written: Versions,
+    expected: Option<[u8; 32]>,
+    image: crate::thumbnail::Clean,
+}
+
 impl Vault {
+    /// Returns the comparison token for the current thumbnail, without reading its block.
+    /// Capture it alongside [`Self::thumbnail`] before generating a replacement.
+    pub fn thumbnail_revision(&self, node: Id) -> Result<Option<[u8; 32]>> {
+        let (record, content) = self.file_content(&self.view, node).map_err(stale)?;
+        Ok(thumbnail_revision(record.entry.id, &content))
+    }
+
+    /// Replaces existing thumbnails in a batch of (node, expected [`Self::thumbnail_revision`],
+    /// JPEG or PNG). Missing, changed or conflicted files and duplicate requests return false.
+    /// A replacement advances the layout version like compaction, sharing all file blocks.
+    /// As with [`Self::set_thumbnails`], invalid images reject the batch before writing.
+    pub fn replace_thumbnails(&mut self, items: Vec<(Id, [u8; 32], Vec<u8>)>) -> Result<Vec<bool>> {
+        self.update_thumbnails(items.into_iter().map(|(id, token, image)| (id, Some(token), image))).map_err(stale)
+    }
+
     /// Gives files' content versions the thumbnails an application made: each item is a file
     /// (its current version, or a conflict copy) and a JPEG or PNG, cleaned of its metadata and
     /// packed into blocks together. For each item, whether it was set: a version that has a
@@ -253,29 +284,38 @@ impl Vault {
     /// Written through the upload protocol, like compaction: hidden incomplete entries hold
     /// the blocks' allocation until the commit that refers to them.
     pub fn set_thumbnails(&mut self, items: Vec<(Id, Vec<u8>)>) -> Result<Vec<bool>> {
-        self.set_thumbnails_inner(items).map_err(stale)
+        self.update_thumbnails(items.into_iter().map(|(id, image)| (id, None, image))).map_err(stale)
     }
 
-    fn set_thumbnails_inner(&mut self, items: Vec<(Id, Vec<u8>)>) -> Result<Vec<bool>> {
-        let mut cleaned = Vec::with_capacity(items.len());
-        for (node, bytes) in &items {
-            cleaned.push((*node, crate::thumbnail::clean(bytes)?));
+    fn update_thumbnails(&mut self, items: impl Iterator<Item = (Id, Option<[u8; 32]>, Vec<u8>)>) -> Result<Vec<bool>> {
+        let mut cleaned = Vec::new();
+        for (node, expected, bytes) in items {
+            cleaned.push((node, expected, crate::thumbnail::clean(&bytes)?));
         }
-        let mut done = vec![false; items.len()];
+        let mut done = vec![false; cleaned.len()];
         self.begin_write()?;
         self.withdraw_hidden()?;
-        // Each version once: the item, its entry and version vector, the image.
         let mut jobs = Vec::new();
-        for (item, (node, clean)) in cleaned.into_iter().enumerate() {
-            let (record, content) = self.file_content(&self.view, node)?;
-            let id = record.entry.id;
-            if content.thumbnail.is_none() && !jobs.iter().any(|(_, e, v, _)| *e == id && *v == content.versions) {
-                jobs.push((item, id, content.versions, clean));
+        let mut seen = HashSet::new();
+        for (item, (node, expected, image)) in cleaned.into_iter().enumerate() {
+            let (record, content) = match self.file_content(&self.view, node) {
+                Err(Error::NotFound(_) | Error::UploadIncomplete) if expected.is_some() => continue,
+                other => other?,
+            };
+            let entry = record.entry.id;
+            if expected != thumbnail_revision(entry, &content)
+                || (expected.is_some() && record.entry.contents.len() != 1)
+                || !seen.insert(meta::version_node(entry, &content))
+            {
+                continue;
             }
+            let base = content.versions;
+            let written = if expected.is_some() { self.next_version(&base)? } else { base.clone() };
+            jobs.push(ThumbnailJob { item, entry, base, written, expected, image });
         }
         while !jobs.is_empty() {
             let rest = jobs.split_off(jobs.len().min(ENTRIES_PER_COMMIT));
-            let total = jobs.iter().map(|(.., clean)| clean.bytes.len() as u64).sum();
+            let total = jobs.iter().map(|job| job.image.bytes.len() as u64).sum();
             let allocation = entry::Allocation::for_upload(jobs.len(), total)?;
             let files: Vec<(Id, String)> = jobs.iter().map(|_| (COMPACTION_PARENT, "thumbnail".to_string())).collect();
             // Remembered before they are announced, like compaction's (see `compact`).
@@ -285,14 +325,10 @@ impl Vault {
             let incomplete = self.announce(view, Vec::new(), &files, Some(&ids), allocation)?;
             let now = self.clock.now_ms();
             let written: Vec<crate::Thumbnail> = self.write_blocks(allocation, &incomplete, now, |_, writer| {
-                jobs.iter()
-                    .map(|(_, entry, versions, clean)| write_thumbnail(writer, clean, *entry, versions))
-                    .collect()
+                jobs.iter().map(|job| write_thumbnail(writer, &job.image, job.entry, &job.written)).collect()
             })?;
             let mut view = self.view.clone();
-            for ((item, entry_id, versions, _), (thumbnail, pending)) in
-                jobs.iter().zip(written.into_iter().zip(&incomplete))
-            {
+            for (job, (thumbnail, pending)) in jobs.iter().zip(written.into_iter().zip(&incomplete)) {
                 self.commit_if_full(&mut view)?;
                 let index = self.index();
                 let announced =
@@ -300,15 +336,27 @@ impl Vault {
                 let mut finished = announced.clone();
                 self.tombstone(&mut finished)?;
                 let mut changes = vec![(Some(announced), finished)];
-                if let Some(old) = view::record(&index, &view, *entry_id)? {
+                if let Some(old) = view::record(&index, &view, job.entry)?
+                    && (job.expected.is_none() || old.entry.contents.len() == 1)
+                    && let Some(i) = old.entry.contents.iter().position(|c| c.versions == job.base)
+                    && thumbnail_revision(job.entry, &old.entry.contents[i]) == job.expected
+                {
                     let mut new = old.clone();
-                    if let Some(content) = new.entry.contents.iter_mut().find(|c| c.versions == *versions)
-                        && content.thumbnail.is_none()
-                    {
-                        content.thumbnail = Some(thumbnail);
-                        changes.push((Some(old), new));
-                        done[*item] = true;
+                    let content = &mut new.entry.contents[i];
+                    if job.expected.is_some() {
+                        // A same-version merge could restore the old picture. Use the existing
+                        // layout-only merge rule so concurrent edits and deletions still win.
+                        content.segments = self.segments(&view, job.entry, content)?;
+                        self.note_retired(&mut view, job.entry, content)?;
+                        view::unstage_layout(&index, &mut view, job.entry, content)?;
+                        content.origin.get_or_insert_with(|| job.base.clone());
+                        content.versions = job.written.clone();
+                        content.stamp.device = self.writer_id()?;
+                        view::stage_layout(&index, &mut view, job.entry, content)?;
                     }
+                    content.thumbnail = Some(thumbnail);
+                    changes.push((Some(old), new));
+                    done[job.item] = true;
                 }
                 for (_, record) in &changes {
                     view.local.completes(record.entry.id, *pending);
@@ -1218,6 +1266,97 @@ mod tests {
         assert!(matches!(reader.begin_planned_stream(&ticket, 1), Err(Error::ReadOnly)));
         assert!(matches!(reader.begin_upload(Id::ROOT, "f", 1), Err(Error::ReadOnly)));
         assert!(matches!(reader.set_thumbnails(vec![(Id::ROOT, jpeg())]), Err(Error::ReadOnly)));
+    }
+
+    fn narrower_jpeg(width: u8) -> Vec<u8> {
+        let mut bytes = jpeg();
+        let at = bytes.windows(4).position(|w| w == [0, 16, 0, 16]).unwrap();
+        bytes[at + 3] = width;
+        bytes
+    }
+
+    #[test]
+    fn replacing_a_thumbnail_checks_the_old_picture_and_shares_the_layout() {
+        let (store, _, mut vault) = create();
+        let id = vault.put_file(Id::ROOT, "f", 3, &b"abc"[..]).unwrap();
+        vault.set_thumbnails(vec![(id, jpeg())]).unwrap();
+        let old = vault.thumbnail_revision(id).unwrap().unwrap();
+        let before = vault.stat(id).unwrap();
+        let plan = vault.open_read_only_file(id).unwrap().info().version;
+        let request = (id, old, narrower_jpeg(8));
+        let seq = head(&vault);
+        assert!(matches!(vault.replace_thumbnails(vec![(id, old, vec![])]), Err(Error::InvalidRange(_))));
+        assert_eq!(seq, head(&vault));
+        assert_eq!(vault.replace_thumbnails(vec![request.clone(), request.clone()]).unwrap(), [true, false]);
+        let seq = head(&vault);
+        assert_eq!(vault.replace_thumbnails(vec![request]).unwrap(), [false]);
+        assert_eq!(seq, head(&vault));
+        // Maintenance can independently compact the file into another block.
+        assert_eq!(reader(&store).open_read_only_file(id).unwrap().info().version, plan);
+        vault.maintain(true).unwrap();
+        let reopened = reader(&store);
+        assert_eq!(reopened.stat(id).unwrap(), before);
+        assert_eq!(reopened.thumbnail(id).unwrap().unwrap().0.width, 8);
+        assert_eq!(read(&reopened, id), b"abc");
+    }
+
+    #[test]
+    fn simultaneous_thumbnail_replacements_converge_without_conflict_copies() {
+        let (store, _, mut first) = create();
+        let id = first.put_file(Id::ROOT, "f", 3, &b"abc"[..]).unwrap();
+        first.set_thumbnails(vec![(id, jpeg())]).unwrap();
+        let mut second = Vault::unlock(
+            store.clone(),
+            clock(),
+            &Secret::Password(PW),
+            config(),
+            MemoryState::new(),
+            DeviceState::new(),
+            Access::Write,
+        )
+        .unwrap();
+        let token = first.thumbnail_revision(id).unwrap().unwrap();
+        assert_eq!(second.thumbnail_revision(id).unwrap(), Some(token));
+        assert_eq!(first.replace_thumbnails(vec![(id, token, narrower_jpeg(8))]).unwrap(), [true]);
+        assert_eq!(second.replace_thumbnails(vec![(id, token, narrower_jpeg(12))]).unwrap(), [true]);
+        let winner = reader(&store).thumbnail(id).unwrap().unwrap();
+        assert!(matches!(winner.0.width, 8 | 12));
+        for mut device in [first, second] {
+            device.refresh().unwrap();
+            assert_eq!(device.thumbnail(id).unwrap().unwrap(), winner);
+            assert_eq!(root(&device), [("f".to_owned(), false)]);
+            assert_eq!(read(&device, id), b"abc");
+        }
+    }
+
+    #[test]
+    fn stale_devices_cannot_restore_the_thumbnail_or_lose_edits_and_deletions() {
+        let (store, _, mut vault) = create();
+        let ids = ["keep", "edit", "delete"].map(|name| vault.put_file(Id::ROOT, name, 3, &b"abc"[..]).unwrap());
+        vault.set_thumbnails(ids.map(|id| (id, jpeg())).to_vec()).unwrap();
+        let mut other = Vault::unlock(
+            store.clone(),
+            clock(),
+            &Secret::Password(PW),
+            config(),
+            MemoryState::new(),
+            DeviceState::new(),
+            Access::Write,
+        )
+        .unwrap();
+        let requests = ids.map(|id| (id, vault.thumbnail_revision(id).unwrap().unwrap(), narrower_jpeg(8)));
+        assert_eq!(vault.replace_thumbnails(requests.to_vec()).unwrap(), [true; 3]);
+        other.rename(ids[0], Id::ROOT, "renamed").unwrap();
+        other.put_file(Id::ROOT, "edit", 3, &b"new"[..]).unwrap();
+        other.remove(ids[2]).unwrap();
+        for mut device in [vault, other, reader(&store)] {
+            device.refresh().unwrap();
+            assert_eq!(device.thumbnail(ids[0]).unwrap().unwrap().0.width, 8);
+            assert_eq!(device.stat(ids[0]).unwrap().name, "renamed");
+            assert_eq!(read(&device, ids[1]), b"new");
+            assert!(device.thumbnail(ids[1]).unwrap().is_none());
+            assert_eq!(root(&device).len(), 2);
+        }
     }
 
     #[test]

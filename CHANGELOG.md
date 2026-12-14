@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `Vault::replace_thumbnails` updates existing pictures in batches without rewriting file bytes and skips stale requests.
+
 ### Fixed
 
 - CrymoMount retries directory syncs before resuming migration and backup cleanup after an interrupted save.

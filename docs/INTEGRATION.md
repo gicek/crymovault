@@ -132,6 +132,7 @@ Other formats are read through the generic interfaces: `Read + Seek` on `FileRea
 
 - At upload: set `Upload.thumbnail`, or finish a streamed upload with `UploadSession::finish_with_thumbnail`; the thumbnail is committed with the file.
 - For existing files: where `thumbnail(node)` is `None` while listing a folder, generate the images and set them in one batch with `set_thumbnails(vec![(node, image), ...])`, which registers once, writes one group of blocks and commits once, and returns per item whether it was set (a version that already has one keeps it; a version replaced or deleted meanwhile gets none). Do not call it per image: every call writes at least one block and two commits.
+- To replace an existing image, read `thumbnail_revision(node)` alongside `thumbnail(node)` before generating a candidate. Pass `(node, revision, image)` tuples to `replace_thumbnails`. A missing, changed or conflicted file is skipped. Like compaction, a successful update advances `content_version` without changing file bytes. Recheck any pending edit against the new version.
 - A version written by an edit has no thumbnail; regenerate when the application sees it missing.
 
 Attach every parser to a `FileReader` or `ReadOnlyFile`. **Do not export a plaintext temporary file first.**
