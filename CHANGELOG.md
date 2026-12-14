@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-14
+
 ### Added
 
 - `crymopack` creates, verifies and reads password-protected packages without exposing vault keys.
@@ -90,7 +92,8 @@ All notable changes to this project are documented in this file. The format foll
   with an encrypted local write cache, migration of existing directories and one-step
   protect / unprotect.
 
-[Unreleased]: https://github.com/gicek/crymovault/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/gicek/crymovault/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/gicek/crymovault/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/gicek/crymovault/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/gicek/crymovault/compare/v0.3.0...v0.3.1
