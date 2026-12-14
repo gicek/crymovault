@@ -19,6 +19,16 @@ The library is the product. An integrating application is responsible for:
 - language bindings;
 - media decoding: the core never parses or renders images, PDF or video, and thumbnails are supplied by the caller or taken from the file's own embedded data.
 
+## CrymoPack
+
+`crymopack` is a separate Rust crate for immutable, password-protected [packages](FORMAT.md#crymopack-version-1). The writer accepts a validated tree and streams the selected bytes in entry order. The reader exposes listing, bounded range reads and full verification. Both use the existing crypto module. No vault key, recovery slot, device identity or unselected file data enters the package.
+
+A single encrypted index supports direct seeks. Packing small files together avoids per-file padding. Memory scales with bounded metadata and the current transfer buffer. The outer name, total length and access patterns remain visible. An observer can estimate content size and try passwords offline. A password holder can copy or replace the package. There is no sender authentication, revocation, expiry or password recovery.
+
+Export includes selected files, directory trees, empty directories and modification times where available. Reject links, special files, unfinished uploads and ambiguous names. Pin source versions where supported and abort on detected changes. Separate file reads do not guarantee a simultaneous snapshot. Stage ciphertext only, verify the finished package, then publish without replacing an existing file. Discard incomplete output on cancellation or failure.
+
+Opening authenticates the header and index. Playback verifies requested frames on demand. Before importing selected entries, verify the entire package and check destination conflicts. Reauthenticate data during import. Never overwrite existing files or follow links. A failed multi-file import reports completed entries and leaves unrelated files untouched.
+
 ## Goals and non-goals
 
 Goals, in priority order:
@@ -36,7 +46,7 @@ The format deliberately does not:
 - defend against malware on an unlocked device, or against a malicious writer who holds the keys;
 - prevent the storage provider from deleting data or denying service;
 - hide access patterns (no ORAM) or add cover traffic without a security argument;
-- support sharing or public-key encryption yet. All keys are symmetric 256-bit keys, which keep 128-bit strength under Grover's algorithm; the header's slot types and algorithm identifiers leave room for a future hybrid KEM such as X25519 + ML-KEM-768;
+- grant shared access to a live vault or use public-key encryption;
 - provide device key slots or hardware key slots;
 - rotate the root key. A vault has one root key for its whole life; if the key must be retired, the data is moved into a new vault;
 - migrate vaults from earlier format versions;

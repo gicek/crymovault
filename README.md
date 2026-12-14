@@ -12,7 +12,7 @@ changing a part of it, touches only the objects that part lives in. The storage 
 vault never sees names, structure or content, and several devices can write to the same
 vault without coordinating.
 
-This repository holds the Rust library `crymovault`, the command-line tool `cmvlt` and the
+This repository holds the Rust libraries `crymovault` and `crymopack`, the command-line tool `cmvlt` and the
 macOS mount tool CrymoMount (`crymomount`). The current vault format is format 1.
 
 **Status.** There is no stable release yet and no external cryptographic audit has been
@@ -23,11 +23,12 @@ performed. Keep independent backups of anything you put in a vault.
 | Component | Crate | What it does |
 |---|---|---|
 | `crymovault` | `crates/crymovault` | The format and its implementation: keys and header, content blocks, the encrypted metadata index, multi-writer merging, uploads and partial edits, maintenance and reclamation, previews and thumbnails, recovery from blocks, storage and clock abstractions with test doubles |
+| CrymoPack | `crates/crymopack` | Creates and reads independent, password-protected `.crymopack` files with authenticated random access |
 | `cmvlt` | `crates/cmvlt` | Command-line client: create, unlock, read, write, inspect, maintain and recover vaults on a local directory; built-in benchmarks |
 | CrymoMount | `crates/crymomount` | Serves a vault as a directory on macOS through a built-in NFSv3 server, with an encrypted local write cache, migration of existing directories and one-step protect / unprotect |
 
-The library and CrymoMount are published on crates.io: add the library with
-`cargo add crymovault`, and install CrymoMount on macOS with `cargo install crymomount`.
+Use `cargo add crymovault` for vaults or `cargo add crymopack` for encrypted packages.
+Install CrymoMount on macOS with `cargo install crymomount`.
 `cmvlt` is not published; build it from this repository with `make release-cmvlt`.
 
 ## Features
@@ -69,7 +70,7 @@ documented in [docs/DESIGN.md](docs/DESIGN.md#limits-and-scaling).
   `rust-toolchain.toml`.
 - `make`.
 - `cargo-deny`, for the full test gate (`cargo install cargo-deny`).
-- The library and `cmvlt` build and run on macOS and Linux. `crymomount` is macOS only; it uses
+- Both libraries and `cmvlt` build and run on macOS and Linux. `crymomount` is macOS only; it uses
   the system NFS client.
 - The macOS-only checks under `scripts/` need Python 3.
 

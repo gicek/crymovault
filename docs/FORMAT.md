@@ -702,3 +702,45 @@ Limits: paths and names are those at write time; thumbnails and previews are not
 | `Cancelled` | the caller's data source aborted with `crymovault::Cancelled` |
 
 **External error contract:** `Error::code()` returns a payload-free `ErrorCode`; `Display` returns fixed English text without paths, names, parameters or raw storage text; `Debug` prints only the code name. Payloads are reserved for Rust callers, and integrators must not write payloads, entries or secrets to diagnostic logs. `cmvlt` prints fixed English text for I/O, external and argument-parsing errors too and never echoes input; the names and content of `ls` / `get` / `activity`, the preview of `preview` and the image of `thumbnail get` are user data the user asked for and are output verbatim.
+
+## CrymoPack version 1
+
+This independent single-file format uses the extension `.crymopack`. It does not change the vault format. Integers are unsigned big-endian. Byte ranges below exclude the end offset. Strings in cryptographic inputs are literal ASCII without a terminator. All random fields use fresh independent bytes from the operating system.
+
+### Header
+
+| Offset | Bytes | Value |
+|---|---:|---|
+| 0 | 8 | `CRYMPACK` |
+| 8 | 2 | Version 1 |
+| 10 | 2 | Flags, zero |
+| 12 | 16 | Random package ID |
+| 28 | 16 | Random password salt |
+| 44 | 24 | Random wrapping nonce |
+| 68 | 60 | Wrapped secret, including the 16-byte tag |
+
+Reject a short header, unknown version or nonzero flags before key derivation. The password is nonempty NFC UTF-8, at most 1,024 bytes after normalization. Derive the 32-byte wrapping key with Argon2id v0x13, 131,072 KiB, three passes, one lane and the header salt. Open the wrapped secret with XC20P, the wrapping nonce and bytes [0,68) as AAD. Its plaintext is a random 32-byte package key, the padded index length `L: u64` and four zero bytes. Reject any other encoding. A failed tag cannot distinguish a wrong password from a modified header.
+
+### Index and payload
+
+Each record is a random 24-byte nonce followed by XC20P ciphertext and its 16-byte tag. Derive separate keys with HKDF(package key, package ID, label). Use the entire 128-byte header as `H`.
+
+| Record | Label | AAD | Plaintext length |
+|---|---|---|---:|
+| Index at byte 128 | `crymopack/v1/index` | H | L |
+| Payload frame i, numbered from zero | `crymopack/v1/data` | H ‖ u64(i) | 65,536 |
+
+The index starts with an entry count (u32, 1 to 200,000). Entry IDs run from 1 in record order. ID 0 is the implicit root. Each entry encodes these fields in order.
+
+| Field | Type | Constraint |
+|---|---|---|
+| Parent | u32 | Root or an earlier directory |
+| Kind | u8 | 1 file, 2 directory |
+| Size | u64 | File bytes, zero for directories |
+| Modified | u64 | Unix milliseconds, all ones if unknown |
+| Name length | u16 | 1 to 255 bytes |
+| Name | UTF-8 | One NFC component |
+
+Reject NUL, slash, backslash, colon, `.`, `..`, duplicate names under one parent and paths deeper than 128 components. Never resolve names as host paths. The index ends with the minimum zero padding to a multiple of 4,096 bytes. Validate L before allocation (positive, aligned, at most 32 MiB). Reject invalid counts, noncanonical padding and arithmetic overflow.
+
+Concatenate file bytes in entry order, omitting directories. Zero-pad only the final partial frame. For a total of S file bytes, N = ceil(S / 65,536), including N = 0 for S = 0. Frame i starts at `168 + L + 65,576 × i`. The file must end exactly at `168 + L + 65,576 × N`. Reject lengths above 2^63 − 1. Validate the index and exact file length before listing. Authenticate every touched frame before returning its requested slice. Check final padding when reading the last frame. Full verification authenticates every frame, including those outside a selection.

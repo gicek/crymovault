@@ -1,0 +1,16 @@
+[package]
+name = "crymopack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Immutable encrypted packages with authenticated random access"
+
+[dependencies]
+crymovault.workspace = true
+data-encoding.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+unicode-normalization.workspace = true
+zeroize.workspace = true

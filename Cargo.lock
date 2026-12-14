@@ -318,6 +318,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "crymopack"
+version = "0.3.3"
+dependencies = [
+ "crymovault",
+ "data-encoding",
+ "tempfile",
+ "thiserror",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "crymovault"
 version = "0.3.3"
 dependencies = [

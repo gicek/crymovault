@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Added
+
+- `crymopack` creates, verifies and reads password-protected packages without exposing vault keys.
+
 ## [0.3.3] - 2026-12-14
 
 ### Added

@@ -9,6 +9,12 @@ This guide is for applications that embed the `crymovault` library: how to imple
 - A `Vault` is one open session on one device. Writes need `Access::Write`; `Access::Read` never creates a writer identity.
 - Opening a vault of another format number fails with `UnsupportedFormat`; tell the user to upgrade rather than trying to read it.
 
+## CrymoPack
+
+Pass a parent-first list of `crymopack::Entry` values to `crymopack::create`. Use `None` for a directory size and `Some(0)` for an empty file. The read callback fills the requested slice from a pinned source. The continuation callback returns false to cancel. The writer verifies the temporary package before publishing it at a new path.
+
+`Package::open` accepts a seekable reader and a password. Use one-based IDs from `entries()` with `read_at` (up to 8 MiB). Call `verify` before importing. Drop the package and all plaintext buffers on lock. See [the format limits](FORMAT.md#crymopack-version-1).
+
 ## Storage adapter
 
 The application implements `ObjectStore` for its backend (a cloud folder, a WebDAV server, an object store); the library brings no HTTP dependency. The per-method contract is in [docs/FORMAT.md](FORMAT.md); the points an adapter most often gets wrong:

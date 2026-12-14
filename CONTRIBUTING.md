@@ -8,7 +8,7 @@ dependencies in a known state.
 
 Everything runs from the repository root through the `Makefile`; `make help` lists the
 targets. Target names are `<action>[-<crate>]`: without a suffix a target covers the whole
-workspace, and the suffixes `core` (the `crymovault` library), `cmvlt` and `crymomount` select one
+workspace, and the suffixes `core` (the `crymovault` library), `crymopack`, `cmvlt` and `crymomount` select one
 crate. The toolchain comes from `rust-toolchain.toml` through `rustup`. The full gate also
 needs `cargo-deny` (`cargo install cargo-deny`); the macOS-only verification scripts need
 Python 3.
@@ -18,13 +18,13 @@ Python 3.
 | `make build` | Build the workspace (debug) |
 | `make release`, `make release-cmvlt`, `make release-crymomount` | Release binaries in `target/release/` |
 | `make fmt`, `make fmt-check` | Format the sources; check formatting |
-| `make lint` | Format check, then clippy and rustdoc with warnings denied for every crate (`lint-core`, `lint-cmvlt`, `lint-crymomount` for one) |
+| `make lint` | Format check, then clippy and rustdoc with warnings denied for every crate (`lint-core`, `lint-crymopack`, `lint-cmvlt`, `lint-crymomount` for one) |
 | `make doc`, `make doc-open` | Build the API documentation with warnings denied; `doc-open` opens it |
 | `make deny` | `cargo deny check`: advisories, bans, licenses, sources |
-| `make test` | The cargo tests of every crate (`test-core`, `test-cmvlt`, `test-crymomount` for one) |
+| `make test` | The cargo tests of every crate (`test-core`, `test-crymopack`, `test-cmvlt`, `test-crymomount` for one) |
 | `make test-core` | `crymovault` unit, integration and doc tests, all features |
 | `make ci` | The full gate: `lint`, `test`, `deny`; what CI runs on macOS |
-| `make ci-linux` | The Linux subset of the gate: library and `cmvlt` only |
+| `make ci-linux` | The Linux subset of the gate: libraries and `cmvlt` |
 | `make verify-edit-formats` | Partial edits of real document formats through `cmvlt edit` (`scripts/check-edit-formats.py`; macOS only, uses `textutil` and QuickLook) |
 | `make verify-mount` | Migrate, mount, protect and unprotect end to end on a real mount (`scripts/check-mount.py` with `scripts/mount-harness.py`; macOS only, uses the system NFS client) |
 | `make verify-mount-faults` | Fill a temporary APFS disk image to test ENOSPC, retry the migration and compare the plaintext and decrypted file on a clone made before detach (macOS with APFS temporary storage) |
@@ -63,6 +63,7 @@ Run the additional checks when your change touches their area:
 |---|---|
 | `Cargo.toml`, `Cargo.lock` | Workspace manifest with every dependency pinned to an exact version; the lockfile is committed |
 | `crates/crymovault` | The library: `crypto.rs` (the only module calling RustCrypto), `header.rs`, `block/`, `object.rs`, `index.rs`, `entry.rs`, `vault/`, `publish.rs`, `maintenance.rs`, `recovery.rs`, `preview.rs`, `thumbnail.rs`, `store.rs` (`ObjectStore`, `MemStore`, `LocalStore`, `CountingStore`, `FaultStore`), `clock.rs` (`Clock`, `ManualClock`), `golden.rs` |
+| `crates/crymopack` | Package reader, writer and frozen v1 sample in `tests/v1.crymopack`. `make golden` writes a randomized candidate to `target/golden/sample.crymopack` |
 | `crates/crymovault/tests` | Cross-module behaviour tests |
 | `crates/crymovault/benches` | Library benchmarks: `index`, `discovery`, `vault`, and `native`, which compares file operations through the vault on a local directory with `std::fs` |
 | `crates/crymovault/golden` | Frozen format vectors and `SHA256SUMS` ([README](crates/crymovault/golden/README.md)) |
