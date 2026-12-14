@@ -6,6 +6,8 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-14
+
 ### Added
 
 - `Vault::replace_thumbnails` updates existing pictures in batches without rewriting file bytes and skips stale requests.
@@ -19,7 +21,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Changed
 
-- `Migrate::verify_mount` and `verify_mount_with` take a mutable receiver to persist the verified backup entries.
+- **Breaking change for CrymoMount Rust callers.** `Migrate::verify_mount` and `Migrate::verify_mount_with` now require `&mut self` to persist verified backup entries. Bind the migration with `let mut` or pass `&mut Migrate`.
 
 ## [0.3.2] - 2026-12-10
 
@@ -84,7 +86,8 @@ All notable changes to this project are documented in this file. The format foll
   with an encrypted local write cache, migration of existing directories and one-step
   protect / unprotect.
 
-[Unreleased]: https://github.com/gicek/crymovault/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/gicek/crymovault/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/gicek/crymovault/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/gicek/crymovault/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/gicek/crymovault/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/gicek/crymovault/compare/v0.2.0...v0.3.0
