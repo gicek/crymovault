@@ -667,6 +667,8 @@ Limits: paths and names are those at write time; thumbnails and previews are not
 
 ## Local storage `LocalStore`
 
+- On macOS exFAT and FAT, a local writer may remove the adjacent AppleDouble file when creating a vault directory, staging a replacement or filling an empty immutable object. Only the exact 4096-byte macOS layout containing solely provenance, blank Finder information and an empty resource fork qualifies. This is best effort during creation. Discovery and reclamation retain their foreign-object rules.
+
 - **Paths:** object operations are anchored to the trusted root directory handle opened first; each lower directory is opened with NOFOLLOW; the final read uses NOFOLLOW + NONBLOCK and accepts only regular files. Relative paths may not be absolute or contain empty, `.` or `..` components; control aliases may not contain `/`. Creation, rename and deletion go through parent directory handles, and a later replacement of the root path does not change the instance's anchor; a replaced root requires a new instance.
 - `create_exclusive` publishes the first header through a temporary file in the same directory, written completely and synced, then an exclusive (no-replace) rename, then a sync of the parent directory. The file system must support exclusive renames.
 - On first use the local store takes a shared file lock on the root directory handle; different state files on the same directory are bound by it too. Unprotecting may delete automatically only when an exclusive lock on the root directory can be taken.

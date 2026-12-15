@@ -6,6 +6,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- On macOS, local vault writes remove newly generated provenance-only AppleDouble files on exFAT and FAT.
+
 ## [0.4.0] - 2026-12-14
 
 ### Added

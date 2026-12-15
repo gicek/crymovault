@@ -118,6 +118,8 @@
 #![cfg_attr(test, allow(clippy::unwrap_used))]
 
 pub mod activity;
+#[cfg(target_os = "macos")]
+mod appledouble;
 pub mod block;
 mod cache;
 mod cbor;

@@ -221,6 +221,10 @@ impl ObjectStore for MemStore {
 /// vault is saved several times per commit, and flushing its parent's parent on every save
 /// would multiply the cost of a commit.
 pub(crate) fn durable_dirs(path: &std::path::Path) -> Result<()> {
+    ensure_dirs(path).map(|_| ())
+}
+
+fn ensure_dirs(path: &std::path::Path) -> Result<bool> {
     static KNOWN: std::sync::OnceLock<Mutex<HashSet<PathBuf>>> = std::sync::OnceLock::new();
     durable_dirs_with(path, &sync_parent, KNOWN.get_or_init(Default::default))
 }
@@ -229,32 +233,32 @@ fn durable_dirs_with(
     path: &std::path::Path,
     barrier: &impl Fn(&std::path::Path) -> Result<()>,
     known: &Mutex<HashSet<PathBuf>>,
-) -> Result<()> {
+) -> Result<bool> {
     if path.as_os_str().is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     if path.is_dir() {
         // The mkdir may have landed before an earlier failed barrier, or be visible to
         // a concurrent creator. Confirm its directory entry before publishing below it,
         // once per process.
         if path.parent().is_none() || known.lock().expect("store lock").contains(path) {
-            return Ok(());
+            return Ok(false);
         }
         barrier(path)?;
         known.lock().expect("store lock").insert(path.to_path_buf());
-        return Ok(());
+        return Ok(false);
     }
     if let Some(parent) = path.parent() {
         durable_dirs_with(parent, barrier, known)?;
     }
-    match std::fs::create_dir(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => {}
+    let created = match std::fs::create_dir(path) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && path.is_dir() => false,
         Err(e) => return Err(e.into()),
-    }
+    };
     barrier(path)?;
     known.lock().expect("store lock").insert(path.to_path_buf());
-    Ok(())
+    Ok(created)
 }
 
 /// Hands a file's or directory's writes to the drive (`fsync`), without flushing the drive's
@@ -398,6 +402,8 @@ pub(crate) fn write_atomic(path: &std::path::Path, data: &[u8]) -> Result<()> {
 /// A user-selected root, pinned on first use. Object paths are resolved through directory
 /// handles; untrusted entries cannot redirect an operation through a symbolic link.
 pub struct LocalStore {
+    #[cfg(target_os = "macos")]
+    sidecars: crate::appledouble::VolumeCache,
     root: PathBuf,
     directory: Mutex<Option<RootDirectory>>,
     exclusive: bool,
@@ -431,8 +437,8 @@ struct LocalTemp {
     name: Option<String>,
     file: std::fs::File,
 }
-impl LocalTemp {
-    fn new(directory: std::fs::File) -> Result<Self> {
+impl LocalStore {
+    fn temporary(&self, directory: std::fs::File) -> Result<LocalTemp> {
         use rustix::fs::{Mode, OFlags, openat};
         for _ in 0..16 {
             let name = format!(".tmp-{}", crate::Id::random().encode());
@@ -442,7 +448,11 @@ impl LocalTemp {
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
             ) {
-                Ok(fd) => return Ok(Self { directory, name: Some(name), file: fd.into() }),
+                Ok(fd) => {
+                    #[cfg(target_os = "macos")]
+                    self.sidecars.created_at(&directory, &name);
+                    return Ok(LocalTemp { directory, name: Some(name), file: fd.into() });
+                }
                 Err(rustix::io::Errno::EXIST) => continue,
                 Err(error) => return Err(std::io::Error::from(error).into()),
             }
@@ -466,6 +476,8 @@ impl LocalStore {
     /// [`LocalStore::with_consistent_listing`].
     pub fn new(root: impl Into<PathBuf>) -> LocalStore {
         LocalStore {
+            #[cfg(target_os = "macos")]
+            sidecars: Default::default(),
             root: root.into(),
             directory: Mutex::new(None),
             exclusive: false,
@@ -535,7 +547,11 @@ impl LocalStore {
         // The caller-selected root is trusted, like the recovery destination. Every
         // storage-controlled component below this point is opened with NOFOLLOW.
         if create {
-            durable_dirs(&self.root)?;
+            let _created = ensure_dirs(&self.root)?;
+            #[cfg(target_os = "macos")]
+            if _created {
+                self.sidecars.created(&self.root);
+            }
         }
         let directory: std::fs::File =
             open(&self.root, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())
@@ -568,8 +584,8 @@ impl LocalStore {
         cached.as_mut().expect("root pinned").access(create, barrier)
     }
 
-    fn child_directory(parent: &std::fs::File, name: &str, create: bool) -> Result<std::fs::File> {
-        Self::child_directory_with(parent, name, create, create, &sync_file)
+    fn child_directory(&self, parent: &std::fs::File, name: &str, create: bool) -> Result<std::fs::File> {
+        self.child_directory_with(parent, name, create, create, &sync_file)
     }
 
     /// Opens (with `create`, makes) the directory `name` under `parent`. With `persist`, its
@@ -579,6 +595,7 @@ impl LocalStore {
     /// object written below it: a full sync per page or block object would dominate the cost
     /// of a commit.
     fn child_directory_with(
+        &self,
         parent: &std::fs::File,
         name: &str,
         create: bool,
@@ -591,7 +608,11 @@ impl LocalStore {
             Ok(fd) => fd,
             Err(rustix::io::Errno::NOENT) if create => {
                 match mkdirat(parent, name, Mode::RWXU) {
-                    Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                    Ok(()) => {
+                        #[cfg(target_os = "macos")]
+                        self.sidecars.created_at(parent, name);
+                    }
+                    Err(rustix::io::Errno::EXIST) => {}
                     Err(error) => return Err(Self::io_error(name, error)),
                 }
                 openat(parent, name, flags, Mode::empty()).map_err(|error| Self::io_error(name, error))?
@@ -626,7 +647,8 @@ impl LocalStore {
             }
             relative.push_str(name);
             let persist = create && !self.durable.lock().expect("store lock").contains(&relative);
-            directory = Self::child_directory_with(&directory, name, create, persist, barrier)
+            directory = self
+                .child_directory_with(&directory, name, create, persist, barrier)
                 .map_err(|error| Self::located(path, error))?;
             if persist {
                 self.durable.lock().expect("store lock").insert(relative.clone());
@@ -670,6 +692,7 @@ impl LocalStore {
     }
 
     fn walk_with_budget(
+        &self,
         directory: &std::fs::File,
         relative: &str,
         out: &mut Vec<ObjectInfo>,
@@ -696,8 +719,8 @@ impl LocalStore {
             let stat = statat(directory, name, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from)?;
             let path = if relative.is_empty() { name.to_owned() } else { format!("{relative}/{name}") };
             if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-                let child = Self::child_directory(directory, name, false)?;
-                Self::walk_with_budget(&child, &path, out, budget, depth + 1)?;
+                let child = self.child_directory(directory, name, false)?;
+                self.walk_with_budget(&child, &path, out, budget, depth + 1)?;
             } else if !name.starts_with(".tmp-") {
                 // Preserve Unix basenames verbatim, including literal backslashes. A
                 // symlink/special entry is reported but never followed or read here.
@@ -725,7 +748,7 @@ impl LocalStore {
         };
         let mut relative = String::new();
         for (index, name) in parts.iter().enumerate() {
-            match Self::child_directory(&directory, name, false) {
+            match self.child_directory(&directory, name, false) {
                 Ok(child) => {
                     directory = child;
                     if !relative.is_empty() {
@@ -746,7 +769,7 @@ impl LocalStore {
             }
         }
         let mut out = Vec::new();
-        Self::walk_with_budget(&directory, &relative, &mut out, &mut budget, 0)?;
+        self.walk_with_budget(&directory, &relative, &mut out, &mut budget, 0)?;
         out.retain(|info| info.path.starts_with(prefix));
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
@@ -754,7 +777,7 @@ impl LocalStore {
 
     fn write_with(&self, path: &str, write: impl FnOnce(&mut std::fs::File) -> Result<u64>) -> Result<u64> {
         let (directory, name) = self.parent(path, true)?;
-        let mut temp = LocalTemp::new(directory)?;
+        let mut temp = self.temporary(directory)?;
         let count = write(&mut temp.file)?;
         sync_quick(&temp.file)?;
         rustix::fs::renameat(&temp.directory, temp.name.as_ref().expect("unpublished temp"), &temp.directory, name)
@@ -798,7 +821,7 @@ impl ObjectStore for LocalStore {
         use rustix::fs::{RenameFlags, renameat_with};
         use std::io::Write;
         let (directory, name) = self.parent(path, true)?;
-        let mut temp = LocalTemp::new(directory)?;
+        let mut temp = self.temporary(directory)?;
         temp.file.write_all(data)?;
         sync_quick(&temp.file)?;
         let staged = temp.name.as_ref().expect("unpublished temp");
@@ -846,6 +869,10 @@ impl ObjectStore for LocalStore {
         if existing.len() < data.len() {
             file.seek(SeekFrom::Start(existing.len() as u64))?;
             file.write_all(&data[existing.len()..])?;
+            #[cfg(target_os = "macos")]
+            if existing.is_empty() {
+                self.sidecars.created_at(&directory, name);
+            }
         }
         sync_quick(&file)?;
         sync_quick(&directory).map_err(Error::from)
